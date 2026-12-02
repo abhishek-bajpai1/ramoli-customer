@@ -106,36 +106,6 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Draft continuation banner */}
-      {draft && (
-        <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge status={draft.status} />
-                <span className="font-mono text-xs font-semibold text-slate-600">
-                  {draft.applicationRef}
-                </span>
-              </div>
-              <h2 className="mt-2 text-lg font-bold text-slate-900">
-                Continue your Personal Loan Draft
-              </h2>
-              <p className="mt-0.5 text-sm text-slate-700">
-                Draft in progress &bull; Last updated{" "}
-                {formatDateTime(draft.updatedAt)}
-              </p>
-            </div>
-            <Link
-              href={`/apply/${draft.id}`}
-              className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#b8860b] px-5 text-sm font-semibold text-white hover:bg-[#9a7009]"
-            >
-              <span>Resume Application</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Link>
-          </div>
-        </section>
-      )}
-
       {/* Applications List or Empty State */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6">
         <div className="flex items-center justify-between">
