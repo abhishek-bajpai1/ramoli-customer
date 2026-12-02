@@ -20,6 +20,10 @@ import {
   signInWithGoogle,
   signInWithGoogleRedirect,
 } from "@/lib/firebase/client";
+import {
+  executeRecaptcha,
+  loadRecaptchaScript,
+} from "@/lib/security/recaptcha";
 import type { CustomerProfile } from "@/types/portal";
 
 type Step = "MOBILE" | "OTP" | "PROFILE";
@@ -44,6 +48,7 @@ export function OtpAuthFlow({ mode }: { mode: "login" | "register" }) {
 
   useEffect(() => {
     void trackEvent("registration_started", { flow: mode });
+    void loadRecaptchaScript();
   }, [mode]);
 
   async function finalizeGoogleToken(result: {
@@ -167,13 +172,18 @@ export function OtpAuthFlow({ mode }: { mode: "login" | "register" }) {
 
     setLoading(true);
     try {
+      const recaptchaToken = await executeRecaptcha("otp_request");
       const data = await apiFetch<{
         maskedMobile: string;
         resendCooldownSeconds: number;
         devPreviewOtp?: string;
       }>("/api/v1/auth/otp/request", {
         method: "POST",
-        body: JSON.stringify({ mobile: cleaned, acceptedTerms }),
+        body: JSON.stringify({
+          mobile: cleaned,
+          acceptedTerms,
+          recaptchaToken,
+        }),
       });
       setMobile(cleaned);
       setMaskedMobile(data.maskedMobile);
@@ -530,6 +540,14 @@ export function OtpAuthFlow({ mode }: { mode: "login" | "register" }) {
                   {fieldErrors.acceptedTerms}
                 </p>
               )}
+            </div>
+
+            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+              <ShieldCheck
+                className="h-4 w-4 shrink-0 text-[#b8860b]"
+                aria-hidden="true"
+              />
+              <span>Protected by Google reCAPTCHA v3 bot security.</span>
             </div>
 
             <button

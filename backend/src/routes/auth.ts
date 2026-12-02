@@ -8,6 +8,7 @@ import {
   requireAuth,
   setSessionCookie,
 } from "../middleware/auth";
+import { verifyRecaptchaToken } from "../services/recaptcha";
 import { sendError, sendOk } from "../utils/http";
 import {
   maskMobile,
@@ -39,6 +40,21 @@ authRouter.post("/otp/request", async (req, res) => {
     }
 
     const { mobile } = parsed.data;
+    const recaptchaToken =
+      typeof req.body?.recaptchaToken === "string"
+        ? req.body.recaptchaToken
+        : undefined;
+    const captchaCheck = await verifyRecaptchaToken(recaptchaToken, req.ip);
+    if (!captchaCheck.allowed) {
+      sendError(
+        res,
+        "RECAPTCHA_FAILED",
+        captchaCheck.reason || "Bot security check failed. Please try again.",
+        403
+      );
+      return;
+    }
+
     const now = Date.now();
     const existing = await repository.findLatestOtp(mobile);
     if (existing) {
