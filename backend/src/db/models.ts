@@ -172,6 +172,34 @@ export const DocumentBlobModel: Model<IDocumentBlobDoc> =
   mongoose.models.DocumentBlob ||
   mongoose.model<IDocumentBlobDoc>("DocumentBlob", DocumentBlobSchema);
 
+export interface IAuditLogDoc extends Document {
+  event: string;
+  customerId?: string;
+  applicationId?: string;
+  applicationRef?: string;
+  ipAddress?: string;
+  userAgent?: string;
+  metadata?: Record<string, unknown>;
+  createdAt: Date;
+}
+
+const AuditLogSchema = new Schema<IAuditLogDoc>(
+  {
+    event: { type: String, required: true, index: true },
+    customerId: { type: String, index: true },
+    applicationId: { type: String, index: true },
+    applicationRef: { type: String },
+    ipAddress: { type: String },
+    userAgent: { type: String },
+    metadata: { type: Schema.Types.Mixed },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } }
+);
+
 export const NotificationModel: Model<INotificationDoc> =
   mongoose.models.Notification ||
   mongoose.model<INotificationDoc>("Notification", NotificationSchema);
+
+export const AuditLogModel: Model<IAuditLogDoc> =
+  mongoose.models.AuditLog ||
+  mongoose.model<IAuditLogDoc>("AuditLog", AuditLogSchema);

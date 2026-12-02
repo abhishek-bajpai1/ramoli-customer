@@ -8,6 +8,7 @@ import {
   requireAuth,
   setSessionCookie,
 } from "../middleware/auth";
+import { recordAuditEvent } from "../services/audit";
 import { verifyRecaptchaToken } from "../services/recaptcha";
 import { sendError, sendOk } from "../utils/http";
 import {
@@ -78,6 +79,12 @@ authRouter.post("/otp/request", async (req, res) => {
       otpHash,
       expiresAt: new Date(now + OTP_EXPIRY_MS),
       resendAvailableAt: new Date(now + RESEND_COOLDOWN_MS),
+    });
+
+    void recordAuditEvent({
+      event: "AUTH_OTP_REQUESTED",
+      req,
+      metadata: { recaptchaScore: captchaCheck.score ?? null },
     });
 
     sendOk(res, {
@@ -170,6 +177,13 @@ authRouter.post("/otp/verify", async (req, res) => {
     );
     setSessionCookie(res, customer.id);
 
+    void recordAuditEvent({
+      event: "AUTH_OTP_VERIFIED",
+      req,
+      customerId: customer.id,
+      metadata: { isNewCustomer: isNew },
+    });
+
     if (isNew) {
       await repository.createNotification({
         customerId: customer.id,
@@ -255,6 +269,13 @@ authRouter.post("/google", async (req, res) => {
     });
 
     setSessionCookie(res, customer.id);
+
+    void recordAuditEvent({
+      event: "AUTH_GOOGLE_SIGNED_IN",
+      req,
+      customerId: customer.id,
+      metadata: { isNewCustomer: isNew },
+    });
 
     if (isNew) {
       await repository.createNotification({

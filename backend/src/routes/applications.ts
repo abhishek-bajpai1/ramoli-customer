@@ -3,6 +3,7 @@ import { Router } from "express";
 import { PERSONAL_LOAN_CONFIG, STATUS_MODEL } from "../config/personal-loan";
 import { defaultKycSection, repository } from "../db/repository";
 import { type AuthenticatedRequest, requireAuth } from "../middleware/auth";
+import { recordAuditEvent } from "../services/audit";
 import {
   deletePrivateCloudinaryDocument,
   getSignedCloudinaryUrl,
@@ -55,6 +56,13 @@ applicationsRouter.post("/", async (req: AuthenticatedRequest, res) => {
   }
 
   const application = await repository.createApplication(req.customerId!);
+  void recordAuditEvent({
+    event: "APPLICATION_CREATED",
+    req,
+    customerId: req.customerId!,
+    applicationId: application.id,
+    applicationRef: application.applicationRef,
+  });
   sendOk(res, { application, resumedExistingDraft: false }, 201);
 });
 
@@ -489,6 +497,18 @@ applicationsRouter.post(
             req.customerId!,
             currentKyc
           )) ?? updated;
+        void recordAuditEvent({
+          event: "EKYC_VERIFIED",
+          req,
+          customerId: req.customerId!,
+          applicationId: id,
+          applicationRef: updated.applicationRef,
+          metadata: {
+            category,
+            panRef: currentKyc.pan?.referenceId,
+            kycRef: currentKyc.kyc?.referenceId,
+          },
+        });
       }
 
       // Auto-persist extracted PAN / Aadhaar fields into the draft so they survive reload & re-login
@@ -700,6 +720,20 @@ applicationsRouter.post(
       sendError(res, "NOT_FOUND", "Draft application not found.", 404);
       return;
     }
+    void recordAuditEvent({
+      event: "CONSENTS_RECORDED",
+      req,
+      customerId: req.customerId!,
+      applicationId: id,
+      applicationRef: updated.applicationRef,
+      metadata: {
+        consentVersions: records.map((r) => ({
+          key: r.key,
+          version: r.version,
+          acceptedAt: r.acceptedAt,
+        })),
+      },
+    });
     sendOk(res, { application: updated });
   }
 );
@@ -772,6 +806,14 @@ applicationsRouter.post(
     }
 
     if (!result.alreadySubmitted) {
+      void recordAuditEvent({
+        event: "APPLICATION_SUBMITTED",
+        req,
+        customerId: req.customerId!,
+        applicationId: result.application.id,
+        applicationRef: result.application.applicationRef,
+        metadata: { status: result.application.status },
+      });
       await repository.createNotification({
         customerId: req.customerId!,
         applicationId: result.application.id,

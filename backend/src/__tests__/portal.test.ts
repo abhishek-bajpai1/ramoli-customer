@@ -21,6 +21,7 @@ import {
   hashOtp,
   verifySessionToken,
 } from "../middleware/auth";
+import { sanitizeAuditMetadata } from "../services/audit";
 
 describe("1. Sensitive Data Masking & INR Formatting", () => {
   it("masks Indian mobile numbers preserving only prefix and last 4 digits", () => {
@@ -333,5 +334,19 @@ describe("8. Session Token & OTP Hashing Security", () => {
     const h1 = hashOtp("9876543210", "123456");
     const h2 = hashOtp("9876543211", "123456");
     assert.notEqual(h1, h2);
+  });
+
+  it("strips sensitive PII keys from audit log metadata", () => {
+    const clean = sanitizeAuditMetadata({
+      status: "SUBMITTED",
+      pan: "ABCDE1234F",
+      otp: "123456",
+      accountNumber: "123456789012",
+      consentVersion: "v1.0-2026-12",
+    });
+    assert.deepEqual(clean, {
+      status: "SUBMITTED",
+      consentVersion: "v1.0-2026-12",
+    });
   });
 });
