@@ -2,9 +2,13 @@ import type { Metadata } from "next";
 import "@/styles/globals.css";
 
 export const metadata: Metadata = {
-  title: "Ramoli Finance | Personal Loan Customer Portal",
+  title: "Ramoli Dealers Private Limited | Personal Loan Customer Portal",
   description:
     "Apply for a Personal Loan with Ramoli Finance, upload documents securely, and track your application status online.",
+  icons: {
+    icon: "/favicon.png",
+    apple: "/favicon.png",
+  },
 };
 
 export default function RootLayout({
