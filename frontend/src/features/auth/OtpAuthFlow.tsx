@@ -20,10 +20,7 @@ import {
   signInWithGoogle,
   signInWithGoogleRedirect,
 } from "@/lib/firebase/client";
-import {
-  executeRecaptcha,
-  loadRecaptchaScript,
-} from "@/lib/security/recaptcha";
+import { RecaptchaV2Widget } from "@/lib/security/recaptcha";
 import type { CustomerProfile } from "@/types/portal";
 
 type Step = "MOBILE" | "OTP" | "PROFILE";
@@ -43,12 +40,13 @@ export function OtpAuthFlow({ mode }: { mode: "login" | "register" }) {
 
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [recaptchaToken, setRecaptchaToken] = useState<string | null>(null);
+  const [recaptchaReset, setRecaptchaReset] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     void trackEvent("registration_started", { flow: mode });
-    void loadRecaptchaScript();
   }, [mode]);
 
   async function finalizeGoogleToken(result: {
@@ -165,6 +163,10 @@ export function OtpAuthFlow({ mode }: { mode: "login" | "register" }) {
       localErrors.acceptedTerms =
         "Please acknowledge the Privacy Notice and Terms of Use to continue.";
     }
+    if (!recaptchaToken) {
+      localErrors.recaptcha =
+        'Please complete the "I\'m not a robot" verification below.';
+    }
     if (Object.keys(localErrors).length > 0) {
       setFieldErrors(localErrors);
       return;
@@ -172,7 +174,6 @@ export function OtpAuthFlow({ mode }: { mode: "login" | "register" }) {
 
     setLoading(true);
     try {
-      const recaptchaToken = await executeRecaptcha("otp_request");
       const data = await apiFetch<{
         maskedMobile: string;
         resendCooldownSeconds: number;
@@ -199,6 +200,7 @@ export function OtpAuthFlow({ mode }: { mode: "login" | "register" }) {
       } else {
         setErrorMessage("Could not send OTP right now. Please try again.");
       }
+      setRecaptchaReset((n) => n + 1);
     } finally {
       setLoading(false);
     }
@@ -542,12 +544,21 @@ export function OtpAuthFlow({ mode }: { mode: "login" | "register" }) {
               )}
             </div>
 
-            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-              <ShieldCheck
-                className="h-4 w-4 shrink-0 text-[#b8860b]"
-                aria-hidden="true"
+            <div>
+              <RecaptchaV2Widget
+                onTokenChange={(tok) => {
+                  setRecaptchaToken(tok);
+                  if (tok && fieldErrors.recaptcha) {
+                    setFieldErrors((prev) => ({ ...prev, recaptcha: "" }));
+                  }
+                }}
+                resetSignal={recaptchaReset}
               />
-              <span>Protected by Google reCAPTCHA v3 bot security.</span>
+              {fieldErrors.recaptcha && (
+                <p className="mt-1 text-center text-xs font-medium text-rose-700">
+                  {fieldErrors.recaptcha}
+                </p>
+              )}
             </div>
 
             <button
