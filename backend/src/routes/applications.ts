@@ -490,6 +490,81 @@ applicationsRouter.post(
             currentKyc
           )) ?? updated;
       }
+
+      // Auto-persist extracted PAN / Aadhaar fields into the draft so they survive reload & re-login
+      if (updated.status === "DRAFT") {
+        if (
+          extracted.personalDetails &&
+          Object.keys(extracted.personalDetails).length > 0
+        ) {
+          const existingPd = updated.personalDetails ?? {
+            legalName: "",
+            dateOfBirth: "",
+            gender: "MALE" as const,
+            maritalStatus: "SINGLE" as const,
+          };
+          const mergedPd: Record<string, unknown> = {
+            ...existingPd,
+            legalName:
+              extracted.personalDetails.legalName || existingPd.legalName,
+            dateOfBirth:
+              extracted.personalDetails.dateOfBirth || existingPd.dateOfBirth,
+            gender: extracted.personalDetails.gender || existingPd.gender,
+            fatherOrSpouseName:
+              extracted.personalDetails.fatherOrSpouseName ||
+              existingPd.fatherOrSpouseName,
+          };
+          if (extracted.personalDetails.pan) {
+            mergedPd.pan = extracted.personalDetails.pan;
+          }
+          updated =
+            (await repository.updateApplicationSection(
+              id,
+              req.customerId!,
+              "personalDetails",
+              mergedPd,
+              1
+            )) ?? updated;
+        }
+
+        if (extracted.address && Object.keys(extracted.address).length > 0) {
+          const existingAddr = updated.address ?? {
+            currentAddress: {
+              line1: "",
+              city: "",
+              state: PERSONAL_LOAN_CONFIG.states[0] ?? "Maharashtra",
+              pinCode: "",
+            },
+            residenceType: "RENTED" as const,
+            yearsAtCurrentAddress: 2,
+            permanentSameAsCurrent: true,
+          };
+          const mergedAddr = {
+            ...existingAddr,
+            currentAddress: {
+              ...existingAddr.currentAddress,
+              line1:
+                extracted.address.line1 || existingAddr.currentAddress.line1,
+              line2:
+                extracted.address.line2 || existingAddr.currentAddress.line2,
+              city: extracted.address.city || existingAddr.currentAddress.city,
+              state:
+                extracted.address.state || existingAddr.currentAddress.state,
+              pinCode:
+                extracted.address.pinCode ||
+                existingAddr.currentAddress.pinCode,
+            },
+          };
+          updated =
+            (await repository.updateApplicationSection(
+              id,
+              req.customerId!,
+              "address",
+              mergedAddr,
+              1
+            )) ?? updated;
+        }
+      }
     }
 
     sendOk(res, { application: updated, document: docItem, extracted }, 201);
