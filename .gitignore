@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Builds
+frontend/.next/
+frontend/out/
+backend/dist/
+
+# Local dev DB & uploads
+backend/.ramoli-dev-db.json
+.ramoli-dev-db.json
+*.traineddata
+
+# Env files (never commit real secrets)
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env.local
+
+# Logs & OS
+*.log
+.DS_Store
+*.tsbuildinfo
+next-env.d.ts

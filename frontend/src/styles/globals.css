@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+:root {
+  --brand-gold: #d4a017;
+  --brand-gold-dark: #b8860b;
+  --brand-gold-hover: #9a7009;
+  --brand-gold-soft: #fff8e1;
+  --brand-amber-tint: #fef3c7;
+  --brand-border-gold: #fcd34d;
+  --surface-page: #fffdf7;
+  --surface-card: #ffffff;
+  --text-primary: #1e293b;
+  --text-muted: #475569;
+  --border-subtle: #f3e8c8;
+  --border-input: #cbd5e1;
+  --danger: #be123c;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+}
+
+body {
+  background-color: var(--surface-page);
+  color: var(--text-primary);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    sans-serif;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.ramoli-grid-bg {
+  background-image: linear-gradient(rgba(212, 160, 23, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(212, 160, 23, 0.06) 1px, transparent 1px);
+  background-size: 56px 56px;
+}
+
+.ramoli-btn-gold {
+  background: linear-gradient(135deg, #d4a017, #b8860b);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(212, 160, 23, 0.3);
+}
+
+.ramoli-btn-gold:hover {
+  background: linear-gradient(135deg, #c69312, #9a7009);
+  box-shadow: 0 6px 20px rgba(212, 160, 23, 0.42);
+}
+
+/* Accessible focus outlines across all interactive controls */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid #b8860b;
+  outline-offset: 2px;
+}
+
+/* Prevent iOS zoom & guarantee 48px accessible tap targets */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+select,
+textarea {
+  font-size: max(1rem, 1em);
+  min-height: 48px;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: #b8860b;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}

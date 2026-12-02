@@ -1,0 +1,82 @@
+import dotenv from "dotenv";
+import path from "path";
+dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+
+import cookieParser from "cookie-parser";
+import cors from "cors";
+import express from "express";
+import helmet from "helmet";
+import { PERSONAL_LOAN_CONFIG } from "./config/personal-loan";
+import { connectMongo, isMongoConfigured } from "./db/mongodb";
+import {
+  createRateLimiter,
+  verifyOriginOnMutations,
+} from "./middleware/security";
+import { applicationsRouter } from "./routes/applications";
+import { authRouter } from "./routes/auth";
+import { customerRouter } from "./routes/customer";
+import { sendError, sendOk } from "./utils/http";
+
+const app = express();
+const PORT = Number(process.env.PORT || 4000);
+const FRONTEND_ORIGIN = process.env.FRONTEND_ORIGIN || "http://localhost:3000";
+
+app.use(helmet());
+app.use(
+  cors({
+    origin: FRONTEND_ORIGIN,
+    credentials: true,
+  })
+);
+app.use(cookieParser());
+app.use(express.json({ limit: "15mb" }));
+app.use(
+  verifyOriginOnMutations([
+    FRONTEND_ORIGIN,
+    "http://localhost:3000",
+    "http://localhost:3001",
+  ])
+);
+
+const authLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 30,
+  message: "Too many authentication requests. Please wait a few minutes.",
+});
+
+const apiLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 150,
+  message: "Too many requests. Please slow down and try again shortly.",
+});
+
+app.get("/health", async (_req, res) => {
+  const mongo = await connectMongo();
+  sendOk(res, {
+    service: "ramoli-customer-portal-backend",
+    status: "healthy",
+    database: mongo
+      ? "mongodb"
+      : isMongoConfigured()
+        ? "mongodb-fallback"
+        : "local-dev-store",
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.get("/api/v1/config/personal-loan", (_req, res) => {
+  sendOk(res, PERSONAL_LOAN_CONFIG);
+});
+
+app.use("/api/v1/auth", authLimiter, authRouter);
+app.use("/api/v1/customer", apiLimiter, customerRouter);
+app.use("/api/v1/applications", apiLimiter, applicationsRouter);
+
+app.use((_req, res) => {
+  sendError(res, "ROUTE_NOT_FOUND", "The requested endpoint does not exist.", 404);
+});
+
+app.listen(PORT, async () => {
+  await connectMongo();
+  console.log(`[Ramoli Backend] Listening on http://localhost:${PORT}`);
+});
