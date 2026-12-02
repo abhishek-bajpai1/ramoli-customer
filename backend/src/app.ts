@@ -27,6 +27,7 @@ const allowedOrigins = [
 
 app.set("trust proxy", 1);
 app.use(helmet());
+app.use(verifyOriginOnMutations(allowedOrigins));
 app.use(
   cors({
     origin: (origin, callback) => {
@@ -37,7 +38,7 @@ app.use(
       ) {
         callback(null, true);
       } else {
-        callback(new Error("Origin not allowed by CORS"));
+        callback(null, false);
       }
     },
     credentials: true,
@@ -45,7 +46,6 @@ app.use(
 );
 app.use(cookieParser());
 app.use(express.json({ limit: "15mb" }));
-app.use(verifyOriginOnMutations(allowedOrigins));
 
 const authLimiter = createRateLimiter({
   windowMs: 5 * 60 * 1000,
@@ -89,5 +89,22 @@ app.use((_req, res) => {
     404
   );
 });
+
+app.use(
+  (
+    err: Error,
+    _req: express.Request,
+    res: express.Response,
+    _next: express.NextFunction
+  ) => {
+    console.error("[Ramoli Backend] Unhandled error:", err.message);
+    sendError(
+      res,
+      "INTERNAL_ERROR",
+      "An unexpected error occurred. Please try again.",
+      500
+    );
+  }
+);
 
 export default app;
