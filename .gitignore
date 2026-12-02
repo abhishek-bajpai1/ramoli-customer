@@ -7,6 +7,9 @@ node_modules/
 frontend/.next/
 frontend/out/
 backend/dist/
+.vercel/
+frontend/.vercel/
+backend/.vercel/
 
 # Local dev DB & uploads
 backend/.ramoli-dev-db.json

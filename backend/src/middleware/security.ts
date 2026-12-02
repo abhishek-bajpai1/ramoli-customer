@@ -53,14 +53,19 @@ export function verifyOriginOnMutations(allowedOrigins: string[]) {
     }
 
     const origin = req.headers.origin;
-    if (origin && !allowedSet.has(origin.replace(/\/$/, ""))) {
-      sendError(
-        res,
-        "FORBIDDEN_ORIGIN",
-        "Request origin is not permitted.",
-        403
-      );
-      return;
+    if (origin) {
+      const normalized = origin.replace(/\/$/, "");
+      const isVercelPreview =
+        normalized.startsWith("https://") && normalized.endsWith(".vercel.app");
+      if (!allowedSet.has(normalized) && !isVercelPreview) {
+        sendError(
+          res,
+          "FORBIDDEN_ORIGIN",
+          "Request origin is not permitted.",
+          403
+        );
+        return;
+      }
     }
 
     next();
