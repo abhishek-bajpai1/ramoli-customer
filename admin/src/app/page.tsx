@@ -7,14 +7,13 @@ import {
   CheckCircle2,
   ExternalLink,
   Eye,
-  FileBarChart2,
   FileText,
   Gauge,
   LogOut,
-  Printer,
   RefreshCw,
   Search,
   ShieldCheck,
+  Upload,
   X,
   XCircle,
 } from "lucide-react";
@@ -31,54 +30,20 @@ interface DocItem {
   reuploadReason?: string;
 }
 
-interface CibilTradeline {
-  lenderName: string;
-  accountType: string;
-  ownership: string;
-  status: string;
-  openedDate: string;
-  sanctionedOrLimitInr: number;
-  currentBalanceInr: number;
-  emiInr: number;
-  overdueInr: number;
-  dpdStatus: string;
-}
-
-interface CibilEnquiry {
-  institution: string;
-  enquiryDate: string;
-  purpose: string;
-  amountInr: number;
-}
-
 interface CibilReport {
-  controlNumber: string;
-  bureau: string;
-  mode: "LIVE" | "SANDBOX";
+  controlNumber?: string;
+  bureau: "TransUnion CIBIL" | "Experian" | "Equifax" | "CRIF High Mark";
+  mode: "LIVE" | "MANUAL" | "SANDBOX";
   score: number;
   riskBand: "EXCELLENT" | "GOOD" | "FAIR" | "HIGH_RISK";
   consentVerified: boolean;
   panMasked?: string;
   pulledAt: string;
   pulledBy: string;
-  summary: {
-    totalAccounts: number;
-    activeAccounts: number;
-    closedAccounts: number;
-    totalSanctionedInr: number;
-    totalCurrentBalanceInr: number;
-    totalOverdueInr: number;
-    creditUtilizationPct: number;
-    onTimePaymentPct: number;
-    creditAgeYears: number;
-    enquiriesLast30Days: number;
-    enquiriesLast90Days: number;
-    foirPct: number;
-    recommendation: "RECOMMEND_APPROVE" | "MANUAL_REVIEW" | "HIGH_RISK_DECLINE";
-    recommendationNote: string;
-  };
-  tradelines: CibilTradeline[];
-  enquiries: CibilEnquiry[];
+  remarks?: string;
+  reportDocId?: string;
+  reportFileName?: string;
+  foirPct?: number;
 }
 
 interface AdminApplication {
@@ -287,10 +252,20 @@ export default function AdminDashboardPage() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [previewDoc, setPreviewDoc] = useState<{
-    appId: string;
-    doc: DocItem;
+    title: string;
+    fileName: string;
+    mimeType: string;
+    url: string;
   } | null>(null);
-  const [showCibilModal, setShowCibilModal] = useState(false);
+
+  const [editingCibil, setEditingCibil] = useState(false);
+  const [cibilScoreInput, setCibilScoreInput] = useState("");
+  const [cibilBureauInput, setCibilBureauInput] = useState<
+    CibilReport["bureau"]
+  >("TransUnion CIBIL");
+  const [cibilControlInput, setCibilControlInput] = useState("");
+  const [cibilRemarksInput, setCibilRemarksInput] = useState("");
+  const [cibilPdfFile, setCibilPdfFile] = useState<File | null>(null);
 
   async function loadAll() {
     setLoading(true);
@@ -385,10 +360,19 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     if (selectedApp) {
       setNextStatus(selectedApp.status);
+      const validCibil =
+        selectedApp.cibilReport && selectedApp.cibilReport.mode !== "SANDBOX"
+          ? selectedApp.cibilReport
+          : undefined;
+      setCibilScoreInput(validCibil ? String(validCibil.score) : "");
+      setCibilBureauInput(validCibil?.bureau ?? "TransUnion CIBIL");
+      setCibilControlInput(validCibil?.controlNumber ?? "");
+      setCibilRemarksInput(validCibil?.remarks ?? "");
+      setCibilPdfFile(null);
+      setEditingCibil(false);
     }
     setFailDocId(null);
     setFailReason("");
-    setShowCibilModal(false);
   }, [selectedApp?.id, selectedApp?.status]);
 
   function showToast(msg: string) {
@@ -513,15 +497,51 @@ export default function AdminDashboardPage() {
     }
   }
 
-  async function handleCibilCheck(appId: string) {
+  async function handleSaveManualCibil(appId: string) {
+    const scoreNum = Number(cibilScoreInput);
+    if (!Number.isInteger(scoreNum) || scoreNum < 300 || scoreNum > 900) {
+      setErrorBanner("Enter a valid official CIBIL score between 300 and 900.");
+      return;
+    }
+
     setActionBusy("cibil");
     setErrorBanner(null);
     try {
+      let pdfBase64: string | undefined;
+      let pdfFileName: string | undefined;
+      if (cibilPdfFile) {
+        if (cibilPdfFile.size > 10 * 1024 * 1024) {
+          setErrorBanner("Official CIBIL PDF must be smaller than 10 MB.");
+          setActionBusy(null);
+          return;
+        }
+        pdfBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const raw = String(reader.result || "");
+            const idx = raw.indexOf(",");
+            resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
+          };
+          reader.onerror = () => reject(new Error("Could not read PDF file."));
+          reader.readAsDataURL(cibilPdfFile);
+        });
+        pdfFileName = cibilPdfFile.name;
+      }
+
       const res = await fetch(
-        `/api/v1/admin/applications/${appId}/cibil/check`,
+        `/api/v1/admin/applications/${appId}/cibil/manual`,
         {
           method: "POST",
+          headers: { "Content-Type": "application/json" },
           credentials: "include",
+          body: JSON.stringify({
+            score: scoreNum,
+            bureau: cibilBureauInput,
+            controlNumber: cibilControlInput.trim() || undefined,
+            remarks: cibilRemarksInput.trim() || undefined,
+            pdfBase64,
+            pdfFileName,
+          }),
         }
       );
       if (res.status === 401) {
@@ -541,14 +561,18 @@ export default function AdminDashboardPage() {
               : a
           )
         );
+        setEditingCibil(false);
+        setCibilPdfFile(null);
         showToast(
-          `CIBIL Score fetched: ${data.data.cibilReport.score} (${data.data.cibilReport.riskBand.replaceAll("_", " ")}). Full report is ready.`
+          `Official ${data.data.cibilReport.bureau} score (${data.data.cibilReport.score}) saved.`
         );
       } else {
-        setErrorBanner(data.error?.message || "Could not run CIBIL check.");
+        setErrorBanner(
+          data.error?.message || "Could not save official CIBIL record."
+        );
       }
     } catch {
-      setErrorBanner("Network error while running CIBIL bureau check.");
+      setErrorBanner("Network error while saving CIBIL record.");
     } finally {
       setActionBusy(null);
     }
@@ -619,7 +643,10 @@ export default function AdminDashboardPage() {
     },
   ];
 
-  const cibil = selectedApp?.cibilReport;
+  const cibil =
+    selectedApp?.cibilReport && selectedApp.cibilReport.mode !== "SANDBOX"
+      ? selectedApp.cibilReport
+      : undefined;
   const cibilTone = cibil ? cibilScoreTone(cibil.score) : null;
 
   return (
@@ -810,7 +837,7 @@ export default function AdminDashboardPage() {
                     </p>
                     <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-400">
                       <span>Updated {formatDate(app.updatedAt)}</span>
-                      {app.cibilReport && (
+                      {app.cibilReport && app.cibilReport.mode !== "SANDBOX" && (
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono font-bold text-slate-700">
                           CIBIL {app.cibilReport.score}
                         </span>
@@ -920,145 +947,243 @@ export default function AdminDashboardPage() {
                   </div>
                 </dl>
 
-                {/* CIBIL Credit Bureau Verification Section */}
+                {/* Official CIBIL Verification (Manual Score + PDF Upload) */}
                 <section className="space-y-3 rounded-2xl border border-amber-200/80 bg-[#fffbf0] p-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
                       <Gauge className="h-4 w-4 text-[#b8860b]" />
                       <h3 className="text-sm font-bold text-slate-900">
-                        CIBIL Credit Bureau Verification
+                        Official CIBIL Verification
                       </h3>
-                      {cibil && (
-                        <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#9a7009] ring-1 ring-amber-200">
-                          {cibil.mode === "LIVE" ? "LIVE BUREAU" : "SANDBOX"}
+                      {cibil ? (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
+                          VERIFIED RECORD
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
+                          Manual Entry / PDF Upload
                         </span>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      {cibil?.reportDocId && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewDoc({
+                              title: `Official ${cibil.bureau} Report`,
+                              fileName:
+                                cibil.reportFileName || "CIBIL_Report.pdf",
+                              mimeType: "application/pdf",
+                              url: `/api/v1/admin/applications/${selectedApp.id}/cibil/pdf`,
+                            })
+                          }
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 text-xs font-semibold text-[#8c6506] hover:bg-amber-50"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>View Official CIBIL PDF</span>
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={actionBusy === "cibil"}
-                        onClick={() => void handleCibilCheck(selectedApp.id)}
-                        className="ramoli-btn-gold inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition disabled:opacity-60"
+                        onClick={() => setEditingCibil((v) => !v)}
+                        className="ramoli-btn-gold inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition"
                       >
-                        <Gauge className="h-3.5 w-3.5" />
+                        <Upload className="h-3.5 w-3.5" />
                         <span>
-                          {actionBusy === "cibil"
-                            ? "Checking CIBIL..."
+                          {editingCibil
+                            ? "Close Form"
                             : cibil
-                              ? "Re-check CIBIL"
-                              : "Check CIBIL Score"}
+                              ? "Update CIBIL Record"
+                              : "Add Verified CIBIL Score & PDF"}
                         </span>
                       </button>
-                      {cibil && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setShowCibilModal(true)}
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 text-xs font-semibold text-[#8c6506] hover:bg-amber-50"
-                          >
-                            <FileBarChart2 className="h-3.5 w-3.5" />
-                            <span>View Full Report</span>
-                          </button>
-                          <a
-                            href={`/api/v1/admin/applications/${selectedApp.id}/cibil/report`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                          >
-                            <Printer className="h-3.5 w-3.5" />
-                            <span>Print / PDF</span>
-                          </a>
-                        </>
-                      )}
                     </div>
                   </div>
 
-                  {!cibil ? (
+                  {!cibil && !editingCibil && (
                     <p className="text-xs text-slate-600">
-                      Click <strong>Check CIBIL Score</strong> to pull the
-                      applicant&apos;s credit score (300–900), FOIR, active
-                      tradelines, overdue status, and generate the full
-                      downloadable bureau report.
+                      Automated bureau API is disabled to prevent simulated
+                      scores. Click{" "}
+                      <strong>Add Verified CIBIL Score &amp; PDF</strong> to
+                      record the applicant&apos;s genuine CIBIL score and attach
+                      the official bureau report PDF.
                     </p>
-                  ) : (
-                    <div className="space-y-3">
-                      <div className="grid gap-3 sm:grid-cols-12">
-                        <div className="rounded-xl bg-white p-3.5 ring-1 ring-amber-200/80 sm:col-span-4">
-                          <p className="text-[11px] font-semibold text-slate-500">
-                            CIBIL SCORE (300–900)
-                          </p>
-                          <div className="mt-1 flex items-baseline gap-2">
-                            <span
-                              className={`text-3xl font-black ${cibilTone?.text}`}
-                            >
-                              {cibil.score}
-                            </span>
-                            <span
-                              className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${cibilTone?.badge}`}
-                            >
-                              {cibil.riskBand.replaceAll("_", " ")}
-                            </span>
-                          </div>
-                          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                            <div
-                              className={`h-full rounded-full ${cibilTone?.bar}`}
-                              style={{
-                                width: `${Math.max(0, Math.min(100, Math.round(((cibil.score - 300) / 600) * 100)))}%`,
-                              }}
-                            />
-                          </div>
-                          <p className="mt-1.5 font-mono text-[10px] text-slate-400">
-                            Control: {cibil.controlNumber}
-                          </p>
-                        </div>
+                  )}
 
-                        <div className="grid grid-cols-2 gap-2 sm:col-span-8 sm:grid-cols-4">
-                          <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
-                            <p className="text-[11px] text-slate-500">FOIR</p>
-                            <p className="mt-0.5 text-sm font-bold text-slate-900">
-                              {cibil.summary.foirPct}%
-                            </p>
-                          </div>
-                          <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
-                            <p className="text-[11px] text-slate-500">
-                              Utilization
-                            </p>
-                            <p className="mt-0.5 text-sm font-bold text-slate-900">
-                              {cibil.summary.creditUtilizationPct}%
-                            </p>
-                          </div>
-                          <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
-                            <p className="text-[11px] text-slate-500">
-                              Overdue
-                            </p>
-                            <p
-                              className={`mt-0.5 text-sm font-bold ${
-                                cibil.summary.totalOverdueInr > 0
-                                  ? "text-rose-700"
-                                  : "text-emerald-700"
-                              }`}
-                            >
-                              {formatInr(cibil.summary.totalOverdueInr)}
-                            </p>
-                          </div>
-                          <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
-                            <p className="text-[11px] text-slate-500">
-                              Active / Total
-                            </p>
-                            <p className="mt-0.5 text-sm font-bold text-slate-900">
-                              {cibil.summary.activeAccounts} /{" "}
-                              {cibil.summary.totalAccounts}
-                            </p>
-                          </div>
-                          <div className="col-span-2 rounded-xl bg-white p-3 text-xs text-slate-700 ring-1 ring-slate-200/80 sm:col-span-4">
-                            <strong className="text-slate-900">
-                              {cibil.summary.recommendation.replaceAll("_", " ")}
-                              :
-                            </strong>{" "}
-                            {cibil.summary.recommendationNote}
-                          </div>
+                  {cibil && !editingCibil && (
+                    <div className="grid gap-3 sm:grid-cols-12">
+                      <div className="rounded-xl bg-white p-3.5 ring-1 ring-amber-200/80 sm:col-span-4">
+                        <p className="text-[11px] font-semibold text-slate-500">
+                          {cibil.bureau.toUpperCase()} SCORE
+                        </p>
+                        <div className="mt-1 flex items-baseline gap-2">
+                          <span
+                            className={`text-3xl font-black ${cibilTone?.text}`}
+                          >
+                            {cibil.score}
+                          </span>
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${cibilTone?.badge}`}
+                          >
+                            {cibil.riskBand.replaceAll("_", " ")}
+                          </span>
                         </div>
+                        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                          <div
+                            className={`h-full rounded-full ${cibilTone?.bar}`}
+                            style={{
+                              width: `${Math.max(0, Math.min(100, Math.round(((cibil.score - 300) / 600) * 100)))}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 sm:col-span-8">
+                        <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
+                          <p className="text-[11px] text-slate-500">
+                            Calculated FOIR
+                          </p>
+                          <p className="mt-0.5 text-sm font-bold text-slate-900">
+                            {cibil.foirPct !== undefined
+                              ? `${cibil.foirPct}%`
+                              : "—"}
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
+                          <p className="text-[11px] text-slate-500">
+                            Control Number
+                          </p>
+                          <p className="mt-0.5 font-mono text-xs font-bold text-slate-900">
+                            {cibil.controlNumber || "—"}
+                          </p>
+                        </div>
+                        <div className="col-span-2 rounded-xl bg-white p-3 text-xs text-slate-700 ring-1 ring-slate-200/80">
+                          <p>
+                            <strong>Recorded by:</strong> {cibil.pulledBy} on{" "}
+                            {formatDate(cibil.pulledAt)}
+                          </p>
+                          {cibil.remarks && (
+                            <p className="mt-1 text-slate-600">
+                              <strong>Remarks:</strong> {cibil.remarks}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {editingCibil && (
+                    <div className="space-y-3 rounded-xl bg-white p-4 ring-1 ring-amber-200">
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Verified CIBIL Score (300–900){" "}
+                            <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="number"
+                            min={300}
+                            max={900}
+                            value={cibilScoreInput}
+                            onChange={(e) => setCibilScoreInput(e.target.value)}
+                            placeholder="e.g. 765"
+                            className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-3 text-sm font-bold text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Credit Bureau
+                          </label>
+                          <select
+                            value={cibilBureauInput}
+                            onChange={(e) =>
+                              setCibilBureauInput(
+                                e.target.value as CibilReport["bureau"]
+                              )
+                            }
+                            className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800"
+                          >
+                            <option value="TransUnion CIBIL">
+                              TransUnion CIBIL
+                            </option>
+                            <option value="Experian">Experian</option>
+                            <option value="Equifax">Equifax</option>
+                            <option value="CRIF High Mark">
+                              CRIF High Mark
+                            </option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Control Number (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={cibilControlInput}
+                            onChange={(e) =>
+                              setCibilControlInput(e.target.value)
+                            }
+                            placeholder="From official PDF"
+                            className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-3 font-mono text-xs text-slate-900"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Upload Official CIBIL Report PDF (Optional, max 10
+                            MB)
+                          </label>
+                          <input
+                            type="file"
+                            accept="application/pdf,.pdf"
+                            onChange={(e) =>
+                              setCibilPdfFile(e.target.files?.[0] ?? null)
+                            }
+                            className="mt-1 block w-full rounded-lg border border-slate-300 bg-slate-50 p-1.5 text-xs text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-[#fff8e1] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#9a7009]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Underwriting Remarks (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={cibilRemarksInput}
+                            onChange={(e) =>
+                              setCibilRemarksInput(e.target.value)
+                            }
+                            placeholder="e.g. Zero DPD, 2 active credit cards"
+                            className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-3 text-xs text-slate-900"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={actionBusy === "cibil"}
+                          onClick={() =>
+                            void handleSaveManualCibil(selectedApp.id)
+                          }
+                          className="ramoli-btn-gold inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>
+                            {actionBusy === "cibil"
+                              ? "Saving..."
+                              : "Save Official CIBIL Record"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCibil(false)}
+                          className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          Cancel
+                        </button>
                       </div>
                     </div>
                   )}
@@ -1111,7 +1236,12 @@ export default function AdminDashboardPage() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setPreviewDoc({ appId: selectedApp.id, doc })
+                                  setPreviewDoc({
+                                    title: doc.label,
+                                    fileName: doc.fileName,
+                                    mimeType: doc.mimeType,
+                                    url: `/api/v1/admin/applications/${selectedApp.id}/documents/${doc.id}`,
+                                  })
                                 }
                                 className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                               >
@@ -1234,12 +1364,12 @@ export default function AdminDashboardPage() {
         </div>
       </main>
 
-      {/* Inline Document Preview Modal */}
+      {/* Inline Document & Official CIBIL PDF Preview Modal */}
       {previewDoc && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={`Preview ${previewDoc.doc.label}`}
+          aria-label={`Preview ${previewDoc.title}`}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4"
           onClick={() => setPreviewDoc(null)}
         >
@@ -1250,15 +1380,13 @@ export default function AdminDashboardPage() {
             <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  {previewDoc.doc.label}
+                  {previewDoc.title}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  {previewDoc.doc.fileName}
-                </p>
+                <p className="text-xs text-slate-500">{previewDoc.fileName}</p>
               </div>
               <div className="flex items-center gap-2">
                 <a
-                  href={`/api/v1/admin/applications/${previewDoc.appId}/documents/${previewDoc.doc.id}`}
+                  href={previewDoc.url}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -1277,205 +1405,19 @@ export default function AdminDashboardPage() {
               </div>
             </div>
             <div className="flex-1 overflow-auto bg-slate-100 p-4">
-              {previewDoc.doc.mimeType === "application/pdf" ? (
+              {previewDoc.mimeType === "application/pdf" ? (
                 <iframe
-                  title={previewDoc.doc.fileName}
-                  src={`/api/v1/admin/applications/${previewDoc.appId}/documents/${previewDoc.doc.id}`}
+                  title={previewDoc.fileName}
+                  src={previewDoc.url}
                   className="h-[72vh] w-full rounded-xl border border-slate-200 bg-white"
                 />
               ) : (
                 <img
-                  src={`/api/v1/admin/applications/${previewDoc.appId}/documents/${previewDoc.doc.id}`}
-                  alt={previewDoc.doc.label}
+                  src={previewDoc.url}
+                  alt={previewDoc.title}
                   className="mx-auto max-h-[72vh] rounded-xl object-contain shadow-sm"
                 />
               )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Full CIBIL Report Modal */}
-      {showCibilModal && selectedApp && cibil && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Full CIBIL Credit Bureau Report"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4"
-          onClick={() => setShowCibilModal(false)}
-        >
-          <div
-            className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-[#fffbf0] px-5 py-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Full CIBIL Credit Bureau Report — {selectedApp.applicationRef}
-                </h3>
-                <p className="text-xs text-slate-600">
-                  {selectedApp.personalDetails?.legalName || "Applicant"} &bull;
-                  Control No:{" "}
-                  <span className="font-mono font-semibold">
-                    {cibil.controlNumber}
-                  </span>{" "}
-                  &bull; Pulled {formatDate(cibil.pulledAt)}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <a
-                  href={`/api/v1/admin/applications/${selectedApp.id}/cibil/report`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="ramoli-btn-gold inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>Print / Save PDF</span>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setShowCibilModal(false)}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-                  aria-label="Close CIBIL report"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-5 overflow-auto p-5">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <p className="text-[11px] text-slate-500">CIBIL Score</p>
-                  <p className={`text-2xl font-black ${cibilTone?.text}`}>
-                    {cibil.score}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <p className="text-[11px] text-slate-500">
-                    Total Current Balance
-                  </p>
-                  <p className="text-lg font-bold text-slate-900">
-                    {formatInr(cibil.summary.totalCurrentBalanceInr)}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <p className="text-[11px] text-slate-500">On-Time Payments</p>
-                  <p className="text-lg font-bold text-slate-900">
-                    {cibil.summary.onTimePaymentPct}%
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <p className="text-[11px] text-slate-500">
-                    Credit History Age
-                  </p>
-                  <p className="text-lg font-bold text-slate-900">
-                    {cibil.summary.creditAgeYears} yrs
-                  </p>
-                </div>
-              </div>
-
-              <div>
-                <h4 className="mb-2 text-xs font-bold tracking-wider text-slate-700 uppercase">
-                  Credit Accounts (Tradelines)
-                </h4>
-                <div className="overflow-x-auto rounded-xl border border-slate-200">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-[11px] text-slate-600 uppercase">
-                      <tr>
-                        <th className="px-3 py-2.5">Lender</th>
-                        <th className="px-3 py-2.5">Type</th>
-                        <th className="px-3 py-2.5">Status</th>
-                        <th className="px-3 py-2.5 text-right">Limit / Loan</th>
-                        <th className="px-3 py-2.5 text-right">Balance</th>
-                        <th className="px-3 py-2.5 text-right">EMI</th>
-                        <th className="px-3 py-2.5 text-right">Overdue</th>
-                        <th className="px-3 py-2.5">DPD</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {cibil.tradelines.map((t, idx) => (
-                        <tr key={`${t.lenderName}-${idx}`}>
-                          <td className="px-3 py-2.5 font-semibold text-slate-900">
-                            {t.lenderName}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-600">
-                            {t.accountType.replaceAll("_", " ")}
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                t.status === "ACTIVE"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-slate-100 text-slate-600"
-                              }`}
-                            >
-                              {t.status}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono">
-                            {formatInr(t.sanctionedOrLimitInr)}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono">
-                            {formatInr(t.currentBalanceInr)}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono">
-                            {formatInr(t.emiInr)}
-                          </td>
-                          <td
-                            className={`px-3 py-2.5 text-right font-mono font-semibold ${
-                              t.overdueInr > 0
-                                ? "text-rose-700"
-                                : "text-slate-600"
-                            }`}
-                          >
-                            {formatInr(t.overdueInr)}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-600">
-                            {t.dpdStatus}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div>
-                <h4 className="mb-2 text-xs font-bold tracking-wider text-slate-700 uppercase">
-                  Recent Credit Enquiries
-                </h4>
-                <div className="overflow-x-auto rounded-xl border border-slate-200">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-[11px] text-slate-600 uppercase">
-                      <tr>
-                        <th className="px-3 py-2.5">Date</th>
-                        <th className="px-3 py-2.5">Institution</th>
-                        <th className="px-3 py-2.5">Purpose</th>
-                        <th className="px-3 py-2.5 text-right">Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {cibil.enquiries.map((e, idx) => (
-                        <tr key={`${e.institution}-${idx}`}>
-                          <td className="px-3 py-2.5 font-mono text-slate-600">
-                            {e.enquiryDate}
-                          </td>
-                          <td className="px-3 py-2.5 font-semibold text-slate-900">
-                            {e.institution}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-600">
-                            {e.purpose}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono">
-                            {formatInr(e.amountInr)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
             </div>
           </div>
         </div>

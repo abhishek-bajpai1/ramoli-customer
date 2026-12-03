@@ -182,16 +182,20 @@ export interface CibilEnquiry {
 }
 
 export interface CibilReport {
-  controlNumber: string;
-  bureau: "TransUnion CIBIL";
-  mode: "LIVE" | "SANDBOX";
+  controlNumber?: string;
+  bureau: "TransUnion CIBIL" | "Experian" | "Equifax" | "CRIF High Mark";
+  mode: "LIVE" | "MANUAL" | "SANDBOX";
   score: number;
   riskBand: "EXCELLENT" | "GOOD" | "FAIR" | "HIGH_RISK";
   consentVerified: boolean;
   panMasked?: string;
   pulledAt: string;
   pulledBy: string;
-  summary: {
+  remarks?: string;
+  reportDocId?: string;
+  reportFileName?: string;
+  foirPct?: number;
+  summary?: {
     totalAccounts: number;
     activeAccounts: number;
     closedAccounts: number;
@@ -207,8 +211,8 @@ export interface CibilReport {
     recommendation: "RECOMMEND_APPROVE" | "MANUAL_REVIEW" | "HIGH_RISK_DECLINE";
     recommendationNote: string;
   };
-  tradelines: CibilTradeline[];
-  enquiries: CibilEnquiry[];
+  tradelines?: CibilTradeline[];
+  enquiries?: CibilEnquiry[];
 }
 
 export interface LoanApplication {

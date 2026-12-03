@@ -1339,6 +1339,52 @@ export const repository = {
     return app ? sanitizeApplicationForClient(app) : null;
   },
 
+  async saveAdminDocumentBlob(input: {
+    docId: string;
+    applicationId: string;
+    customerId: string;
+    category: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    dataBase64?: string;
+    cloudinaryPublicId?: string;
+    cloudinaryResourceType?: "image" | "raw";
+  }): Promise<void> {
+    const mongo = await connectMongo();
+    if (mongo) {
+      await DocumentBlobModel.create({
+        docId: input.docId,
+        applicationId: input.applicationId,
+        customerId: input.customerId,
+        category: input.category,
+        fileName: input.fileName,
+        mimeType: input.mimeType,
+        sizeBytes: input.sizeBytes,
+        dataBase64: input.dataBase64,
+        cloudinaryPublicId: input.cloudinaryPublicId,
+        cloudinaryResourceType: input.cloudinaryResourceType,
+      });
+      return;
+    }
+
+    const store = readDevStore();
+    store.documentBlobs.push({
+      docId: input.docId,
+      applicationId: input.applicationId,
+      customerId: input.customerId,
+      category: input.category,
+      fileName: input.fileName,
+      mimeType: input.mimeType,
+      sizeBytes: input.sizeBytes,
+      dataBase64: input.dataBase64,
+      cloudinaryPublicId: input.cloudinaryPublicId,
+      cloudinaryResourceType: input.cloudinaryResourceType,
+      createdAt: new Date().toISOString(),
+    });
+    writeDevStore(store);
+  },
+
   async saveCibilReportForAdmin(
     applicationId: string,
     cibilReport: NonNullable<LoanApplication["cibilReport"]>

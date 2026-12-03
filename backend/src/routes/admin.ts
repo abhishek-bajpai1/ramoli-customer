@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Router } from "express";
 import { STATUS_MODEL } from "../config/personal-loan";
 import { repository } from "../db/repository";
@@ -9,13 +10,13 @@ import {
   verifyAdminCredentials,
 } from "../middleware/admin-auth";
 import { recordAuditEvent } from "../services/audit";
+import { buildManualCibilRecord } from "../services/cibil";
 import {
-  renderCibilReportHtml,
-  runCibilBureauCheck,
-} from "../services/cibil";
-import { getSignedCloudinaryUrl } from "../services/cloudinary";
+  getSignedCloudinaryUrl,
+  uploadPrivateDocumentToCloudinary,
+} from "../services/cloudinary";
 import { sendError, sendOk } from "../utils/http";
-import type { ApplicationStatus } from "../types/portal";
+import type { ApplicationStatus, CibilReport } from "../types/portal";
 
 export const adminRouter = Router();
 
@@ -68,7 +69,11 @@ adminRouter.use(requireAdminAuth);
 
 // List all applications + dashboard summary counts
 adminRouter.get("/applications", async (_req, res) => {
-  const applications = await repository.listAllApplicationsForAdmin();
+  const rawApplications = await repository.listAllApplicationsForAdmin();
+  // Never expose legacy SANDBOX/simulated CIBIL reports
+  const applications = rawApplications.map((a) =>
+    a.cibilReport?.mode === "SANDBOX" ? { ...a, cibilReport: undefined } : a
+  );
   const stats = {
     total: applications.length,
     drafts: applications.filter((a) => a.status === "DRAFT").length,
@@ -245,9 +250,22 @@ adminRouter.patch(
   }
 );
 
-// Run CIBIL Credit Bureau Check & persist full report on the application
+// Sandbox CIBIL auto-generation is disabled until live NBFC bureau API credentials are configured
 adminRouter.post(
   "/applications/:id/cibil/check",
+  async (_req: AdminRequest, res) => {
+    sendError(
+      res,
+      "LIVE_CIBIL_NOT_CONFIGURED",
+      "Automated CIBIL API is not connected yet. Please record the verified CIBIL score and upload the official bureau PDF below.",
+      501
+    );
+  }
+);
+
+// Record official verified CIBIL score + upload official CIBIL Report PDF
+adminRouter.post(
+  "/applications/:id/cibil/manual",
   async (req: AdminRequest, res) => {
     const id = String(req.params.id);
     const app = await repository.getApplicationByIdForAdmin(id);
@@ -256,10 +274,119 @@ adminRouter.post(
       return;
     }
 
-    const report = await runCibilBureauCheck(app, req.adminEmail || "Admin");
+    const score = Number(req.body?.score);
+    if (!Number.isInteger(score) || score < 300 || score > 900) {
+      sendError(
+        res,
+        "VALIDATION_ERROR",
+        "Enter a valid official CIBIL score between 300 and 900.",
+        400
+      );
+      return;
+    }
+
+    const allowedBureaus = new Set<CibilReport["bureau"]>([
+      "TransUnion CIBIL",
+      "Experian",
+      "Equifax",
+      "CRIF High Mark",
+    ]);
+    const bureauInput = String(req.body?.bureau || "TransUnion CIBIL").trim();
+    const bureau: CibilReport["bureau"] = allowedBureaus.has(
+      bureauInput as CibilReport["bureau"]
+    )
+      ? (bureauInput as CibilReport["bureau"])
+      : "TransUnion CIBIL";
+
+    const controlNumber =
+      typeof req.body?.controlNumber === "string"
+        ? req.body.controlNumber.trim().slice(0, 60)
+        : undefined;
+    const remarks =
+      typeof req.body?.remarks === "string"
+        ? req.body.remarks.trim().slice(0, 500)
+        : undefined;
+
+    let reportDocId =
+      app.cibilReport?.mode === "MANUAL"
+        ? app.cibilReport.reportDocId
+        : undefined;
+    let reportFileName =
+      app.cibilReport?.mode === "MANUAL"
+        ? app.cibilReport.reportFileName
+        : undefined;
+
+    const pdfBase64 =
+      typeof req.body?.pdfBase64 === "string" ? req.body.pdfBase64.trim() : "";
+    if (pdfBase64) {
+      const rawBuffer = Buffer.from(pdfBase64, "base64");
+      if (rawBuffer.length > 10 * 1024 * 1024) {
+        sendError(
+          res,
+          "FILE_TOO_LARGE",
+          "Official CIBIL PDF must be smaller than 10 MB.",
+          400
+        );
+        return;
+      }
+      const isPdf = rawBuffer.subarray(0, 4).toString("ascii") === "%PDF";
+      if (!isPdf) {
+        sendError(
+          res,
+          "INVALID_FORMAT",
+          "Official CIBIL report must be a valid PDF file.",
+          400
+        );
+        return;
+      }
+
+      const safeName = String(
+        req.body?.pdfFileName || `CIBIL_Report_${app.applicationRef}.pdf`
+      ).replace(/[^\w.\- ()]/g, "_");
+      const newDocId = `cibil_${crypto.randomBytes(8).toString("hex")}`;
+
+      const cloudinaryAsset = await uploadPrivateDocumentToCloudinary({
+        buffer: rawBuffer,
+        mimeType: "application/pdf",
+        applicationId: id,
+        category: "CIBIL_REPORT",
+        docId: newDocId,
+      });
+
+      await repository.saveAdminDocumentBlob({
+        docId: newDocId,
+        applicationId: id,
+        customerId: app.customerId,
+        category: "CIBIL_REPORT",
+        fileName: safeName,
+        mimeType: "application/pdf",
+        sizeBytes: rawBuffer.length,
+        ...(cloudinaryAsset
+          ? {
+              cloudinaryPublicId: cloudinaryAsset.publicId,
+              cloudinaryResourceType: cloudinaryAsset.resourceType,
+            }
+          : { dataBase64: pdfBase64 }),
+      });
+
+      reportDocId = newDocId;
+      reportFileName = safeName;
+    }
+
+    const report = buildManualCibilRecord({
+      app,
+      score,
+      bureau,
+      controlNumber,
+      remarks,
+      pulledBy: req.adminEmail || "Admin",
+      reportDocId,
+      reportFileName,
+    });
+
     const updated = await repository.saveCibilReportForAdmin(id, report);
     if (!updated) {
-      sendError(res, "UPDATE_FAILED", "Could not save CIBIL report.", 500);
+      sendError(res, "UPDATE_FAILED", "Could not save CIBIL record.", 500);
       return;
     }
 
@@ -270,11 +397,12 @@ adminRouter.post(
       applicationId: updated.id,
       applicationRef: updated.applicationRef,
       metadata: {
-        controlNumber: report.controlNumber,
+        bureau: report.bureau,
         score: report.score,
         riskBand: report.riskBand,
-        mode: report.mode,
-        pulledBy: req.adminEmail,
+        mode: "MANUAL",
+        hasPdf: Boolean(report.reportDocId),
+        recordedBy: req.adminEmail,
       },
     });
 
@@ -282,26 +410,57 @@ adminRouter.post(
   }
 );
 
-// Render full printable / PDF-downloadable CIBIL Credit Bureau Report
+// Stream uploaded official CIBIL Report PDF privately for Admin
 adminRouter.get(
-  "/applications/:id/cibil/report",
+  "/applications/:id/cibil/pdf",
   async (req: AdminRequest, res) => {
     const id = String(req.params.id);
     const app = await repository.getApplicationByIdForAdmin(id);
-    if (!app) {
-      sendError(res, "NOT_FOUND", "Application not found.", 404);
+    const docId = app?.cibilReport?.reportDocId;
+    if (!app || !docId) {
+      sendError(res, "NOT_FOUND", "Official CIBIL PDF not uploaded yet.", 404);
       return;
     }
 
-    let report = app.cibilReport;
-    if (!report) {
-      report = await runCibilBureauCheck(app, req.adminEmail || "Admin");
-      await repository.saveCibilReportForAdmin(id, report);
+    const blob = await repository.getDocumentBlobForAdmin(id, docId);
+    if (!blob) {
+      sendError(res, "NOT_FOUND", "CIBIL PDF file not found.", 404);
+      return;
     }
 
-    const html = renderCibilReportHtml(app, report);
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    let buffer: Buffer;
+    if (blob.cloudinaryPublicId && blob.cloudinaryResourceType) {
+      const signedUrl = getSignedCloudinaryUrl(
+        blob.cloudinaryPublicId,
+        blob.cloudinaryResourceType
+      );
+      const upstream = await fetch(signedUrl);
+      if (!upstream.ok) {
+        sendError(
+          res,
+          "STORAGE_UNAVAILABLE",
+          "Could not retrieve CIBIL PDF from secure storage.",
+          502
+        );
+        return;
+      }
+      buffer = Buffer.from(await upstream.arrayBuffer());
+    } else if (blob.dataBase64) {
+      buffer = Buffer.from(blob.dataBase64, "base64");
+    } else {
+      sendError(res, "NOT_FOUND", "CIBIL PDF content unavailable.", 404);
+      return;
+    }
+
+    const safeFileName = blob.fileName.replace(/["\\\r\n/]/g, "_");
+    res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Cache-Control", "private, no-store");
-    res.send(html);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'none'; frame-ancestors 'self'; object-src 'self';"
+    );
+    res.setHeader("Content-Disposition", `inline; filename="${safeFileName}"`);
+    res.send(buffer);
   }
 );
