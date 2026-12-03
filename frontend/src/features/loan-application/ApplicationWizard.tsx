@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Edit3,
   ExternalLink,
+  Save,
   ShieldCheck,
   Trash2,
   Upload,
@@ -22,6 +23,7 @@ import {
   formatInr,
   WIZARD_STEPS,
 } from "@/lib/config/portal";
+import { prepareDocumentForUpload } from "@/lib/utils/file-upload";
 import type {
   DocumentChecklistItem,
   EmploymentType,
@@ -29,19 +31,6 @@ import type {
   LoanApplication,
   PersonalLoanConfig,
 } from "@/types/portal";
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || "");
-      const idx = result.indexOf(",");
-      resolve(idx >= 0 ? result.slice(idx + 1) : result);
-    };
-    reader.onerror = () => reject(new Error("Could not read file."));
-    reader.readAsDataURL(file);
-  });
-}
 
 export function ApplicationWizard({
   initialApplication,
@@ -55,18 +44,24 @@ export function ApplicationWizard({
   const [app, setApp] = useState<LoanApplication>(initialApplication);
 
   const requestedStep = Number(searchParams.get("step"));
+  const savedStep =
+    initialApplication.currentStep >= 1 && initialApplication.currentStep <= 3
+      ? initialApplication.currentStep
+      : undefined;
   const defaultStep =
     requestedStep >= 1 && requestedStep <= 3
       ? requestedStep
-      : initialApplication.bankDetails?.accountNumberProvided
-        ? 3
-        : initialApplication.personalDetails?.panProvided &&
-            initialApplication.address
-          ? 2
-          : 1;
+      : savedStep ??
+        (initialApplication.bankDetails?.accountNumberProvided
+          ? 3
+          : initialApplication.personalDetails?.panProvided &&
+              initialApplication.address
+            ? 2
+            : 1);
 
   const [step, setStep] = useState<number>(defaultStep);
   const [saving, setSaving] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -135,6 +130,11 @@ export function ApplicationWizard({
   const [accountNumber, setAccountNumber] = useState("");
   const [confirmAccountNumber, setConfirmAccountNumber] = useState("");
   const [ifscCode, setIfscCode] = useState(app.bankDetails?.ifscCode ?? "");
+  const [bankName, setBankName] = useState(app.bankDetails?.bankName ?? "");
+  const [branchName, setBranchName] = useState(
+    app.bankDetails?.branchName ?? ""
+  );
+  const [lookingUpIfsc, setLookingUpIfsc] = useState(false);
   const [accountType, setAccountType] = useState<
     "SAVINGS" | "CURRENT" | "SALARY"
   >(app.bankDetails?.accountType ?? "SAVINGS");
@@ -191,6 +191,123 @@ export function ApplicationWizard({
       if (a.city) setCity(a.city);
       if (a.state) setStateName(a.state);
       if (a.pinCode) setPinCode(a.pinCode);
+    }
+    if (extracted.bankDetails) {
+      const b = extracted.bankDetails;
+      if (b.ifscCode) setIfscCode(b.ifscCode);
+      if (b.bankName) setBankName(b.bankName);
+      if (b.branchName) setBranchName(b.branchName);
+      if (b.accountHolderName && !accountHolderName) {
+        setAccountHolderName(b.accountHolderName);
+      }
+      if (b.accountNumber) {
+        setAccountNumber(b.accountNumber);
+        setConfirmAccountNumber(b.accountNumber);
+      }
+    }
+  }
+
+  async function handleIfscChange(rawValue: string) {
+    const clean = rawValue.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 11);
+    setIfscCode(clean);
+    if (/^[A-Z]{4}0[A-Z0-9]{6}$/.test(clean)) {
+      setLookingUpIfsc(true);
+      try {
+        const res = await apiFetch<{
+          ifsc: { bankName?: string; branchName?: string };
+        }>(`/api/v1/applications/ifsc/${clean}`);
+        if (res.ifsc?.bankName) setBankName(res.ifsc.bankName);
+        if (res.ifsc?.branchName) setBranchName(res.ifsc.branchName);
+      } catch {
+        // Manual entry still allowed if IFSC lookup fails
+      } finally {
+        setLookingUpIfsc(false);
+      }
+    }
+  }
+
+  async function handleSaveDraft() {
+    setGlobalError(null);
+    setSavingDraft(true);
+    try {
+      const cleanPan = pan.trim().toUpperCase();
+      const cleanAcc = accountNumber.trim();
+      const cleanIfsc = ifscCode.trim().toUpperCase();
+
+      const res = await apiFetch<{ application: LoanApplication }>(
+        `/api/v1/applications/${app.id}/draft`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            currentStep: step,
+            sections: {
+              loanRequirement: {
+                requestedAmount,
+                preferredTenureMonths,
+                purpose,
+                existingRamoliCustomer: "NO",
+              },
+              personalDetails: {
+                legalName: legalName.trim(),
+                dateOfBirth,
+                gender,
+                maritalStatus: app.personalDetails?.maritalStatus ?? "SINGLE",
+                pan:
+                  cleanPan.length === 10
+                    ? cleanPan
+                    : undefined,
+              },
+              address: {
+                currentAddress: {
+                  line1: addressLine1.trim(),
+                  line2: addressLine2.trim() || undefined,
+                  city: city.trim(),
+                  state: stateName,
+                  pinCode: pinCode.trim(),
+                },
+                residenceType,
+                yearsAtCurrentAddress: app.address?.yearsAtCurrentAddress ?? 2,
+                permanentSameAsCurrent: true,
+              },
+              employment: {
+                employmentType,
+                employerOrBusinessName: employerOrBusinessName.trim(),
+                industry,
+                designationOrNature: designationOrNature.trim(),
+                totalExperienceYears: app.employment?.totalExperienceYears ?? 2,
+                currentTenureYears: app.employment?.currentTenureYears ?? 1,
+              },
+              incomeObligations: {
+                monthlyNetIncome,
+                incomeFrequency: "MONTHLY",
+                hasExistingLoans: totalExistingMonthlyEmi > 0 ? "YES" : "NO",
+                totalExistingMonthlyEmi,
+              },
+              bankDetails: {
+                accountHolderName: accountHolderName.trim(),
+                accountNumber:
+                  /^\d{9,18}$/.test(cleanAcc) ? cleanAcc : undefined,
+                ifscCode: cleanIfsc,
+                bankName: bankName.trim() || undefined,
+                branchName: branchName.trim() || undefined,
+                accountType,
+              },
+            },
+          }),
+        }
+      );
+
+      setApp(res.application);
+      setSavedToast(`Draft saved at Step ${step} — you will resume here`);
+      void trackEvent("wizard_step_saved", { step_number: step, draft_only: true });
+    } catch (err) {
+      setGlobalError(
+        err instanceof Error
+          ? err.message
+          : "Could not save draft. Please try again."
+      );
+    } finally {
+      setSavingDraft(false);
     }
   }
 
@@ -367,6 +484,8 @@ export function ApplicationWizard({
             accountHolderName: accountHolderName.trim(),
             accountNumber: cleanAcc || undefined,
             ifscCode: cleanIfsc,
+            bankName: bankName.trim() || undefined,
+            branchName: branchName.trim() || undefined,
             accountType,
           }),
         }
@@ -388,53 +507,56 @@ export function ApplicationWizard({
     }
   }
 
-  async function handleOptionalDocUpload(
+  async function handleDocUpload(
     item: DocumentChecklistItem,
     file: File | undefined
   ) {
     if (!file) return;
     setGlobalError(null);
-    if (!item.acceptedMimeTypes.includes(file.type)) {
-      setGlobalError(
-        `${item.label}: Accepted formats are ${item.acceptedFormats.join(", ")}.`
-      );
-      return;
-    }
-    if (file.size > item.maxSizeMb * 1024 * 1024) {
-      setGlobalError(`${item.label}: Maximum file size is ${item.maxSizeMb} MB.`);
-      return;
-    }
 
     setUploadingCategory(item.category);
     try {
+      const prepared = await prepareDocumentForUpload(file, item.maxSizeMb);
+
       const initRes = await apiFetch<{ uploadId: string }>(
         `/api/v1/applications/${app.id}/documents/upload-init`,
         {
           method: "POST",
           body: JSON.stringify({
             category: item.category,
-            fileName: file.name,
-            mimeType: file.type,
-            sizeBytes: file.size,
+            fileName: prepared.fileName,
+            mimeType: prepared.mimeType,
+            sizeBytes: prepared.sizeBytes,
           }),
         }
       );
-      const dataBase64 = await fileToBase64(file);
-      const completeRes = await apiFetch<{ application: LoanApplication }>(
+      const completeRes = await apiFetch<{
+        application: LoanApplication;
+        extracted?: ExtractedDocumentFields;
+      }>(
         `/api/v1/applications/${app.id}/documents/complete`,
         {
           method: "POST",
           body: JSON.stringify({
             uploadId: initRes.uploadId,
             category: item.category,
-            fileName: file.name,
-            mimeType: file.type,
-            sizeBytes: file.size,
-            dataBase64,
+            fileName: prepared.fileName,
+            mimeType: prepared.mimeType,
+            sizeBytes: prepared.sizeBytes,
+            dataBase64: prepared.dataBase64,
           }),
         }
       );
-      setApp(completeRes.application);
+      if (completeRes.extracted) {
+        handleDocExtracted(completeRes.application, completeRes.extracted);
+        if (completeRes.extracted.fieldsFilled.length > 0) {
+          setSavedToast(
+            `${item.label} uploaded — auto-filled: ${completeRes.extracted.fieldsFilled.join(", ")}`
+          );
+        }
+      } else {
+        setApp(completeRes.application);
+      }
       void trackEvent("document_upload_succeeded", { category: item.category });
     } catch (err) {
       setGlobalError(
@@ -462,6 +584,17 @@ export function ApplicationWizard({
   async function handleFinalSubmit(e: React.FormEvent) {
     e.preventDefault();
     setGlobalError(null);
+
+    const uploadedCategories = new Set(app.documents.map((d) => d.category));
+    const missingDocs = config.documentChecklist.filter(
+      (item) => item.mandatory && !uploadedCategories.has(item.category)
+    );
+    if (missingDocs.length > 0) {
+      setGlobalError(
+        `Please upload all required documents before submitting: ${missingDocs.map((d) => d.label).join(", ")}.`
+      );
+      return;
+    }
 
     const allChecked = config.consents
       .filter((c) => c.mandatory)
@@ -510,6 +643,9 @@ export function ApplicationWizard({
   );
   const uploadedAadhaarDoc = app.documents.find(
     (d) => d.category === "ADDRESS_PROOF"
+  );
+  const uploadedChequeDoc = app.documents.find(
+    (d) => d.category === "CANCELLED_CHEQUE"
   );
 
   return (
@@ -586,8 +722,9 @@ export function ApplicationWizard({
               <DocumentAutofillCard
                 applicationId={app.id}
                 category="ADDRESS_PROOF"
-                title="Aadhaar Card — Auto-Fill Address (Optional)"
-                subtitle="Upload back side or full e-Aadhaar to fill Address & PIN."
+                title="Aadhaar Card (Masked) — Auto-Fill Address"
+                subtitle="Upload back side or full e-Aadhaar to verify & auto-fill Address and PIN."
+                required
                 alreadyUploadedFileName={uploadedAadhaarDoc?.fileName}
                 ekycVerified={
                   app.kyc?.kyc?.status === "VERIFIED" &&
@@ -903,7 +1040,16 @@ export function ApplicationWizard({
               </div>
             </section>
 
-            <div className="flex justify-end border-t border-slate-100 pt-6">
+            <div className="flex flex-col-reverse justify-end gap-3 border-t border-slate-100 pt-6 sm:flex-row">
+              <button
+                type="button"
+                disabled={savingDraft || saving}
+                onClick={() => void handleSaveDraft()}
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-amber-300 bg-[#fff8e1] px-5 text-sm font-semibold text-[#8c6506] hover:bg-amber-100 disabled:opacity-60"
+              >
+                <Save className="h-4 w-4" aria-hidden="true" />
+                <span>{savingDraft ? "Saving Draft..." : "Save Draft"}</span>
+              </button>
               <button
                 type="submit"
                 disabled={saving}
@@ -1065,6 +1211,16 @@ export function ApplicationWizard({
                 </span>
               </div>
 
+              <DocumentAutofillCard
+                applicationId={app.id}
+                category="CANCELLED_CHEQUE"
+                title="Cancelled Cheque — Auto-Fill IFSC & Branch"
+                subtitle="Upload your Cancelled Cheque to automatically fill IFSC Code, Bank Name, Branch & Account Number."
+                required
+                alreadyUploadedFileName={uploadedChequeDoc?.fileName}
+                onExtracted={handleDocExtracted}
+              />
+
               <div className="grid gap-5 sm:grid-cols-2">
                 <div className="sm:col-span-2">
                   <FieldWrapper
@@ -1142,7 +1298,11 @@ export function ApplicationWizard({
                   id="ifscCode"
                   label="IFSC Code"
                   required
-                  hint="e.g. HDFC0001234"
+                  hint={
+                    lookingUpIfsc
+                      ? "Looking up Bank & Branch..."
+                      : "Auto-filled from Cancelled Cheque or type 11-char IFSC (e.g. HDFC0001234)"
+                  }
                   error={errors.ifscCode}
                 >
                   <input
@@ -1151,7 +1311,7 @@ export function ApplicationWizard({
                     maxLength={11}
                     autoCapitalize="characters"
                     value={ifscCode}
-                    onChange={(e) => setIfscCode(e.target.value.toUpperCase())}
+                    onChange={(e) => void handleIfscChange(e.target.value)}
                     placeholder="HDFC0001234"
                     className={`${inputClassName(Boolean(errors.ifscCode))} font-mono uppercase`}
                     required
@@ -1172,6 +1332,36 @@ export function ApplicationWizard({
                     <option value="CURRENT">Current</option>
                   </select>
                 </FieldWrapper>
+
+                <FieldWrapper
+                  id="bankName"
+                  label="Bank Name"
+                  hint="Auto-filled from Cancelled Cheque / IFSC"
+                >
+                  <input
+                    id="bankName"
+                    type="text"
+                    value={bankName}
+                    onChange={(e) => setBankName(e.target.value)}
+                    placeholder="e.g. HDFC Bank"
+                    className={inputClassName()}
+                  />
+                </FieldWrapper>
+
+                <FieldWrapper
+                  id="branchName"
+                  label="Branch Name"
+                  hint="Auto-filled from Cancelled Cheque / IFSC"
+                >
+                  <input
+                    id="branchName"
+                    type="text"
+                    value={branchName}
+                    onChange={(e) => setBranchName(e.target.value)}
+                    placeholder="e.g. Andheri West Branch"
+                    className={inputClassName()}
+                  />
+                </FieldWrapper>
               </div>
             </section>
 
@@ -1183,13 +1373,24 @@ export function ApplicationWizard({
               >
                 Back
               </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex min-h-[48px] items-center justify-center rounded-xl bg-[#b8860b] px-7 text-sm font-semibold text-white shadow-sm hover:bg-[#9a7009] disabled:opacity-60"
-              >
-                {saving ? "Saving..." : "Save & Continue to Submit"}
-              </button>
+              <div className="flex flex-col-reverse gap-3 sm:flex-row">
+                <button
+                  type="button"
+                  disabled={savingDraft || saving}
+                  onClick={() => void handleSaveDraft()}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-amber-300 bg-[#fff8e1] px-5 text-sm font-semibold text-[#8c6506] hover:bg-amber-100 disabled:opacity-60"
+                >
+                  <Save className="h-4 w-4" aria-hidden="true" />
+                  <span>{savingDraft ? "Saving Draft..." : "Save Draft"}</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-xl bg-[#b8860b] px-7 text-sm font-semibold text-white shadow-sm hover:bg-[#9a7009] disabled:opacity-60"
+                >
+                  {saving ? "Saving..." : "Save & Continue to Submit"}
+                </button>
+              </div>
             </div>
           </form>
         )}
@@ -1197,18 +1398,18 @@ export function ApplicationWizard({
         {/* STEP 3: Optional Documents (PAN, Aadhaar, Cancelled Cheque) + Summary + Consents + Submit */}
         {step === 3 && (
           <form onSubmit={handleFinalSubmit} noValidate className="space-y-8">
-            {/* Optional Documents */}
+            {/* Required Documents */}
             <section className="space-y-4">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
                   1. Supporting Documents{" "}
-                  <span className="ml-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-600">
-                    All Optional
+                  <span className="ml-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-semibold text-rose-800">
+                    Important &bull; Required *
                   </span>
                 </h2>
                 <p className="mt-1 text-xs text-slate-600">
-                  Upload your PAN Card, Masked Aadhaar Card, or Cancelled Cheque
-                  now for faster processing — or skip and submit directly.
+                  Please upload your PAN Card, Masked Aadhaar Card, and Cancelled
+                  Cheque to complete verification and submit your application.
                 </p>
               </div>
 
@@ -1218,11 +1419,16 @@ export function ApplicationWizard({
                     (d) => d.category === item.category
                   );
                   const isUploading = uploadingCategory === item.category;
+                  const inputId = `step3-doc-${item.category}`;
 
                   return (
                     <div
                       key={item.category}
-                      className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4"
+                      className={`rounded-2xl border p-4 ${
+                        uploaded
+                          ? "border-emerald-200 bg-emerald-50/30"
+                          : "border-amber-200 bg-amber-50/30"
+                      }`}
                     >
                       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                         <div>
@@ -1230,11 +1436,11 @@ export function ApplicationWizard({
                             <h3 className="text-sm font-bold text-slate-900">
                               {item.label}
                             </h3>
-                            <span className="rounded-full bg-slate-200/70 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                              Optional
+                            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
+                              {item.mandatory ? "Required *" : "Optional"}
                             </span>
                             {uploaded && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-[#fff8e1] px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
                                 <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                                 Attached
                               </span>
@@ -1245,27 +1451,38 @@ export function ApplicationWizard({
                           </p>
                         </div>
 
-                        <label className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#b8860b] bg-white px-4 text-xs font-semibold text-[#b8860b] hover:bg-[#fff8e1]">
-                          <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            {isUploading
-                              ? "Uploading..."
-                              : uploaded
-                                ? "Replace"
-                                : "Upload"}
-                          </span>
+                        <div className="w-full sm:w-auto">
                           <input
+                            id={inputId}
                             type="file"
-                            accept={item.acceptedMimeTypes.join(",")}
+                            accept="image/*,.pdf,application/pdf"
                             disabled={uploadingCategory !== null}
                             onChange={(e) => {
                               const f = e.target.files?.[0];
                               e.target.value = "";
-                              void handleOptionalDocUpload(item, f);
+                              void handleDocUpload(item, f);
                             }}
-                            className="sr-only"
+                            className="hidden"
                           />
-                        </label>
+                          <label
+                            htmlFor={inputId}
+                            aria-disabled={uploadingCategory !== null}
+                            className={`inline-flex min-h-[48px] w-full shrink-0 cursor-pointer select-none items-center justify-center gap-2 rounded-xl border border-[#b8860b] bg-white px-4 text-xs font-semibold text-[#b8860b] hover:bg-[#fff8e1] sm:w-auto ${
+                              uploadingCategory !== null
+                                ? "pointer-events-none opacity-60"
+                                : ""
+                            }`}
+                          >
+                            <Upload className="h-4 w-4" aria-hidden="true" />
+                            <span>
+                              {isUploading
+                                ? "Uploading..."
+                                : uploaded
+                                  ? "Replace Document"
+                                  : "Upload Document"}
+                            </span>
+                          </label>
+                        </div>
                       </div>
 
                       {uploaded && (
@@ -1357,6 +1574,13 @@ export function ApplicationWizard({
                     {app.bankDetails?.maskedAccountNumber || "—"} (
                     {app.bankDetails?.ifscCode || "—"})
                   </dd>
+                  {(app.bankDetails?.bankName || app.bankDetails?.branchName) && (
+                    <dd className="mt-0.5 text-xs text-slate-600">
+                      {[app.bankDetails?.bankName, app.bankDetails?.branchName]
+                        .filter(Boolean)
+                        .join(" • ")}
+                    </dd>
+                  )}
                 </div>
               </dl>
             </section>
@@ -1415,18 +1639,29 @@ export function ApplicationWizard({
               >
                 Back
               </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-[#b8860b] px-8 text-sm font-semibold text-white shadow-sm hover:bg-[#9a7009] disabled:opacity-60"
-              >
-                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {submitting
-                    ? "Submitting Application..."
-                    : "Submit Loan Application"}
-                </span>
-              </button>
+              <div className="flex flex-col-reverse gap-3 sm:flex-row">
+                <button
+                  type="button"
+                  disabled={savingDraft || submitting}
+                  onClick={() => void handleSaveDraft()}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-amber-300 bg-[#fff8e1] px-5 text-sm font-semibold text-[#8c6506] hover:bg-amber-100 disabled:opacity-60"
+                >
+                  <Save className="h-4 w-4" aria-hidden="true" />
+                  <span>{savingDraft ? "Saving Draft..." : "Save Draft"}</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-[#b8860b] px-8 text-sm font-semibold text-white shadow-sm hover:bg-[#9a7009] disabled:opacity-60"
+                >
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {submitting
+                      ? "Submitting Application..."
+                      : "Submit Loan Application"}
+                  </span>
+                </button>
+              </div>
             </div>
           </form>
         )}

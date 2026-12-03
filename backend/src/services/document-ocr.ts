@@ -3,7 +3,7 @@ import { createWorker } from "tesseract.js";
 import { PERSONAL_LOAN_CONFIG } from "../config/personal-loan";
 
 export interface ExtractedDocumentFields {
-  source: "PAN_CARD" | "AADHAAR_CARD" | "UNKNOWN";
+  source: "PAN_CARD" | "AADHAAR_CARD" | "CANCELLED_CHEQUE" | "UNKNOWN";
   personalDetails?: {
     legalName?: string;
     dateOfBirth?: string;
@@ -18,6 +18,13 @@ export interface ExtractedDocumentFields {
     state?: string;
     pinCode?: string;
   };
+  bankDetails?: {
+    ifscCode?: string;
+    bankName?: string;
+    branchName?: string;
+    accountNumber?: string;
+    accountHolderName?: string;
+  };
   fieldsFilled: string[];
   hint?: string;
 }
@@ -29,6 +36,45 @@ interface ConfidentLine {
 
 const PAN_REGEX = /\b([A-Z]{5}[0-9]{4}[A-Z])\b/;
 const PIN_REGEX = /\b([1-9][0-9]{5})\b/;
+const IFSC_REGEX = /\b([A-Z]{4}0[A-Z0-9]{6})\b/;
+
+export async function lookupIfscDetails(ifscCode: string): Promise<{
+  ifscCode: string;
+  bankName?: string;
+  branchName?: string;
+  city?: string;
+  state?: string;
+} | null> {
+  const clean = ifscCode.trim().toUpperCase();
+  if (!IFSC_REGEX.test(clean)) return null;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(`https://ifsc.razorpay.com/${clean}`, {
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      BANK?: string;
+      BRANCH?: string;
+      CITY?: string;
+      STATE?: string;
+    };
+    return {
+      ifscCode: clean,
+      bankName: data.BANK?.trim() || undefined,
+      branchName: data.BRANCH?.trim() || undefined,
+      city: data.CITY?.trim() || undefined,
+      state: data.STATE?.trim() || undefined,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 function toIsoDate(raw: string): string | undefined {
   const match = raw.match(/(\d{2})[/\-.](\d{2})[/\-.](\d{4})/);
@@ -532,6 +578,92 @@ function parseAadhaarLines(lines: ConfidentLine[]): ExtractedDocumentFields {
   };
 }
 
+async function parseCancelledChequeLines(
+  lines: ConfidentLine[]
+): Promise<ExtractedDocumentFields> {
+  const fullText = lines.map((l) => l.text).join("\n");
+  const upperText = fullText.toUpperCase();
+  const bankDetails: NonNullable<ExtractedDocumentFields["bankDetails"]> = {};
+  const fieldsFilled: string[] = [];
+
+  // 1. Extract 11-char IFSC code (handle common OCR confusion where 5th char '0' is read as 'O')
+  const labeledIfscMatch = upperText.match(
+    /(?:IFSC|IFS\s*CODE|RTGS|NEFT)[^A-Z0-9]{0,14}([A-Z]{4}[0O][A-Z0-9]{6})\b/
+  );
+  const genericIfscMatch = upperText.match(IFSC_REGEX);
+  const rawIfsc = labeledIfscMatch?.[1] ?? genericIfscMatch?.[1];
+
+  if (rawIfsc && rawIfsc.length === 11) {
+    const normalizedIfsc = `${rawIfsc.slice(0, 4)}0${rawIfsc.slice(5)}`;
+    if (IFSC_REGEX.test(normalizedIfsc)) {
+      bankDetails.ifscCode = normalizedIfsc;
+      fieldsFilled.push("IFSC Code");
+    }
+  }
+
+  // 2. Look up authoritative Bank Name & Branch Name from RBI/Razorpay IFSC directory
+  if (bankDetails.ifscCode) {
+    const ifscMeta = await lookupIfscDetails(bankDetails.ifscCode);
+    if (ifscMeta?.bankName) {
+      bankDetails.bankName = ifscMeta.bankName;
+      fieldsFilled.push("Bank Name");
+    }
+    if (ifscMeta?.branchName) {
+      bankDetails.branchName = ifscMeta.branchName;
+      fieldsFilled.push("Branch Name");
+    }
+  }
+
+  // Fallback: parse Branch Name from cheque text if online IFSC lookup was unavailable
+  if (!bankDetails.branchName) {
+    const branchMatch = fullText.match(
+      /(?:BRANCH|BR\.?)\s*[:\-]?\s*([A-Za-z0-9\s,.\-]{3,60})/i
+    );
+    if (branchMatch?.[1]) {
+      const cleanedBranch = branchMatch[1]
+        .split(/\r?\n/)[0]
+        .replace(/IFSC.*$/i, "")
+        .trim();
+      if (cleanedBranch.length >= 3) {
+        bankDetails.branchName = toTitleCase(cleanedBranch);
+        fieldsFilled.push("Branch Name");
+      }
+    }
+  }
+
+  // 3. Extract Account Number (anchored to A/C No or Account No, 9–18 digits)
+  const anchoredAccMatch = fullText.match(
+    /(?:A\s*\/\s*C|ACC(?:OUNT)?\s*(?:NO\.?|NUMBER)?)\s*[:.\-#]?\s*(\d{9,18})\b/i
+  );
+  if (anchoredAccMatch?.[1]) {
+    bankDetails.accountNumber = anchoredAccMatch[1];
+    fieldsFilled.push("Account Number");
+  } else {
+    // Fallback: standalone 11–18 digit number not on the MICR footer line
+    for (const line of lines) {
+      if (/[⑈⑆]/.test(line.text)) continue;
+      const m = line.text.match(/\b(\d{11,18})\b/);
+      if (m?.[1]) {
+        bankDetails.accountNumber = m[1];
+        fieldsFilled.push("Account Number");
+        break;
+      }
+    }
+  }
+
+  const hasBankFields = Object.keys(bankDetails).length > 0;
+  const hint = !hasBankFields
+    ? "Cheque attached, but IFSC code could not be read clearly from this photo. Please enter IFSC and Branch manually below."
+    : undefined;
+
+  return {
+    source: "CANCELLED_CHEQUE",
+    bankDetails: hasBankFields ? bankDetails : undefined,
+    fieldsFilled,
+    hint,
+  };
+}
+
 export async function extractFieldsFromDocument(
   buffer: Buffer,
   mimeType: string,
@@ -539,7 +671,10 @@ export async function extractFieldsFromDocument(
 ): Promise<ExtractedDocumentFields> {
   try {
     // 1. Prefer Gemini Vision when GEMINI_API_KEY is configured (handles Indian PAN/Aadhaar photos accurately)
-    if (mimeType === "image/jpeg" || mimeType === "image/png") {
+    if (
+      (mimeType === "image/jpeg" || mimeType === "image/png") &&
+      (category === "IDENTITY_PROOF" || category === "ADDRESS_PROOF")
+    ) {
       const geminiResult = await extractWithGeminiVision(
         buffer,
         mimeType,
@@ -575,6 +710,9 @@ export async function extractFieldsFromDocument(
     }
     if (category === "ADDRESS_PROOF") {
       return parseAadhaarLines(lines);
+    }
+    if (category === "CANCELLED_CHEQUE") {
+      return await parseCancelledChequeLines(lines);
     }
     return { source: "UNKNOWN", fieldsFilled: [] };
   } catch (err) {

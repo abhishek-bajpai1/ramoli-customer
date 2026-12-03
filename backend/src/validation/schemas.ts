@@ -229,6 +229,7 @@ export const bankDetailsSchema = z.object({
       message: "Enter a valid 11-character IFSC code (e.g., HDFC0001234).",
     }),
   bankName: z.string().trim().max(100).optional(),
+  branchName: z.string().trim().max(120).optional(),
   accountType: z.enum(["SAVINGS", "CURRENT", "SALARY"]),
 });
 

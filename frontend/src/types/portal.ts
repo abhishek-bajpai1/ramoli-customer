@@ -111,6 +111,7 @@ export interface BankDetailsSection {
   accountNumberProvided?: boolean;
   ifscCode: string;
   bankName?: string;
+  branchName?: string;
   accountType: "SAVINGS" | "CURRENT" | "SALARY";
 }
 
@@ -133,7 +134,7 @@ export interface KycSection {
 }
 
 export interface ExtractedDocumentFields {
-  source: "PAN_CARD" | "AADHAAR_CARD" | "UNKNOWN";
+  source: "PAN_CARD" | "AADHAAR_CARD" | "CANCELLED_CHEQUE" | "UNKNOWN";
   personalDetails?: {
     legalName?: string;
     dateOfBirth?: string;
@@ -147,6 +148,13 @@ export interface ExtractedDocumentFields {
     city?: string;
     state?: string;
     pinCode?: string;
+  };
+  bankDetails?: {
+    ifscCode?: string;
+    bankName?: string;
+    branchName?: string;
+    accountNumber?: string;
+    accountHolderName?: string;
   };
   fieldsFilled: string[];
   hint?: string;

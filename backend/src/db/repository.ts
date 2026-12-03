@@ -552,7 +552,10 @@ export const repository = {
       const completed = new Set<number>(doc.completedSteps ?? []);
       completed.add(stepNumber);
       doc.completedSteps = Array.from(completed).sort((a, b) => a - b);
-      doc.currentStep = Math.max(doc.currentStep, Math.min(stepNumber + 1, 10));
+      doc.currentStep = Math.max(
+        Math.min(doc.currentStep || 1, 3),
+        Math.min(stepNumber + 1, 3)
+      );
       doc.markModified(section);
       await doc.save();
 
@@ -578,7 +581,115 @@ export const repository = {
     const completed = new Set<number>(target.completedSteps ?? []);
     completed.add(stepNumber);
     target.completedSteps = Array.from(completed).sort((a, b) => a - b);
-    target.currentStep = Math.max(target.currentStep, Math.min(stepNumber + 1, 10));
+    target.currentStep = Math.max(
+      Math.min(target.currentStep || 1, 3),
+      Math.min(stepNumber + 1, 3)
+    );
+    target.updatedAt = now;
+    writeDevStore(store);
+    return sanitizeApplicationForClient(target);
+  },
+
+  async saveDraftProgress(
+    applicationId: string,
+    customerId: string,
+    currentStep: number,
+    sections: Partial<
+      Record<
+        | "loanRequirement"
+        | "personalDetails"
+        | "address"
+        | "employment"
+        | "incomeObligations"
+        | "bankDetails",
+        Record<string, unknown>
+      >
+    >
+  ): Promise<LoanApplication | null> {
+    const clampedStep = Math.min(Math.max(Math.round(currentStep || 1), 1), 3);
+    const now = new Date().toISOString();
+
+    const applyMerge = (
+      sectionKey: string,
+      existing: Record<string, unknown> | undefined,
+      incoming: Record<string, unknown>
+    ): Record<string, unknown> => {
+      const merged: Record<string, unknown> = { ...(existing ?? {}) };
+      for (const [k, v] of Object.entries(incoming)) {
+        if (v !== undefined) {
+          merged[k] = v;
+        }
+      }
+      if (sectionKey === "personalDetails") {
+        if (
+          typeof incoming.pan === "string" &&
+          incoming.pan.trim().length === 10
+        ) {
+          merged.maskedPan = maskPan(incoming.pan);
+          merged.panProvided = true;
+        }
+        delete merged.pan;
+      }
+      if (sectionKey === "bankDetails") {
+        if (
+          typeof incoming.accountNumber === "string" &&
+          incoming.accountNumber.trim().length >= 9
+        ) {
+          merged.maskedAccountNumber = maskAccountNumber(
+            incoming.accountNumber
+          );
+          merged.accountNumberProvided = true;
+        }
+        delete merged.accountNumber;
+      }
+      return merged;
+    };
+
+    const mongo = await connectMongo();
+    if (mongo) {
+      const doc = await LoanApplicationModel.findOne({
+        _id: applicationId,
+        customerId,
+      });
+      if (!doc || doc.status !== "DRAFT") return null;
+
+      for (const [key, payload] of Object.entries(sections)) {
+        if (!payload || typeof payload !== "object") continue;
+        const existingSection = doc.get(key) as
+          | Record<string, unknown>
+          | undefined;
+        doc.set(key, applyMerge(key, existingSection, payload));
+        doc.markModified(key);
+      }
+      doc.currentStep = clampedStep;
+      await doc.save();
+
+      return sanitizeApplicationForClient({
+        ...(doc.toObject() as unknown as LoanApplication),
+        id: String(doc._id),
+        createdAt: doc.createdAt.toISOString(),
+        updatedAt: doc.updatedAt.toISOString(),
+      });
+    }
+
+    const store = readDevStore();
+    const target = store.applications.find(
+      (a) => a.id === applicationId && a.customerId === customerId
+    );
+    if (!target || target.status !== "DRAFT") return null;
+
+    for (const [key, payload] of Object.entries(sections)) {
+      if (!payload || typeof payload !== "object") continue;
+      const existingSection = (target as unknown as Record<string, unknown>)[
+        key
+      ] as Record<string, unknown> | undefined;
+      (target as unknown as Record<string, unknown>)[key] = applyMerge(
+        key,
+        existingSection,
+        payload
+      );
+    }
+    target.currentStep = clampedStep;
     target.updatedAt = now;
     writeDevStore(store);
     return sanitizeApplicationForClient(target);

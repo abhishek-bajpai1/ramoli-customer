@@ -111,6 +111,7 @@ export interface BankDetailsSection {
   accountNumberProvided?: boolean;
   ifscCode: string;
   bankName?: string;
+  branchName?: string;
   accountType: "SAVINGS" | "CURRENT" | "SALARY";
 }
 

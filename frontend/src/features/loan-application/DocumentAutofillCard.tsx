@@ -1,38 +1,28 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useId, useState } from "react";
 import { CheckCircle2, Loader2, ShieldCheck, Sparkles, Upload } from "lucide-react";
 import { trackEvent } from "@/lib/analytics";
 import { apiFetch } from "@/lib/api/client";
+import { prepareDocumentForUpload } from "@/lib/utils/file-upload";
 import type { ExtractedDocumentFields, LoanApplication } from "@/types/portal";
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || "");
-      const idx = result.indexOf(",");
-      resolve(idx >= 0 ? result.slice(idx + 1) : result);
-    };
-    reader.onerror = () => reject(new Error("Could not read file."));
-    reader.readAsDataURL(file);
-  });
-}
 
 export function DocumentAutofillCard({
   applicationId,
   category,
   title,
   subtitle,
+  required = true,
   alreadyUploadedFileName,
   ekycVerified,
   ekycRef,
   onExtracted,
 }: {
   applicationId: string;
-  category: "IDENTITY_PROOF" | "ADDRESS_PROOF";
+  category: "IDENTITY_PROOF" | "ADDRESS_PROOF" | "CANCELLED_CHEQUE";
   title: string;
   subtitle: string;
+  required?: boolean;
   alreadyUploadedFileName?: string;
   ekycVerified?: boolean;
   ekycRef?: string;
@@ -41,7 +31,7 @@ export function DocumentAutofillCard({
     extracted: ExtractedDocumentFields
   ) => void;
 }) {
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const inputId = useId();
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -51,32 +41,22 @@ export function DocumentAutofillCard({
     setErrorMessage(null);
     setStatusMessage(null);
 
-    const allowed = ["image/jpeg", "image/png", "application/pdf"];
-    if (!allowed.includes(file.type)) {
-      setErrorMessage("Please upload a clear JPG, PNG, or PDF file.");
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMessage("File must be smaller than 5 MB.");
-      return;
-    }
-
     setBusy(true);
     try {
+      const prepared = await prepareDocumentForUpload(file, 5);
+
       const initRes = await apiFetch<{ uploadId: string }>(
         `/api/v1/applications/${applicationId}/documents/upload-init`,
         {
           method: "POST",
           body: JSON.stringify({
             category,
-            fileName: file.name,
-            mimeType: file.type,
-            sizeBytes: file.size,
+            fileName: prepared.fileName,
+            mimeType: prepared.mimeType,
+            sizeBytes: prepared.sizeBytes,
           }),
         }
       );
-
-      const dataBase64 = await fileToBase64(file);
 
       const completeRes = await apiFetch<{
         application: LoanApplication;
@@ -86,10 +66,10 @@ export function DocumentAutofillCard({
         body: JSON.stringify({
           uploadId: initRes.uploadId,
           category,
-          fileName: file.name,
-          mimeType: file.type,
-          sizeBytes: file.size,
-          dataBase64,
+          fileName: prepared.fileName,
+          mimeType: prepared.mimeType,
+          sizeBytes: prepared.sizeBytes,
+          dataBase64: prepared.dataBase64,
         }),
       });
 
@@ -111,8 +91,22 @@ export function DocumentAutofillCard({
         extracted.personalDetails &&
           Object.keys(extracted.personalDetails).length > 0
       );
+      const hasBankFields = Boolean(
+        extracted.bankDetails && Object.keys(extracted.bankDetails).length > 0
+      );
 
-      if (category === "ADDRESS_PROOF" && !hasAddressFields) {
+      if (category === "CANCELLED_CHEQUE") {
+        if (hasBankFields && extracted.fieldsFilled.length > 0) {
+          setStatusMessage(
+            `Auto-filled from Cheque: ${extracted.fieldsFilled.join(", ")}. Please review the bank fields below.`
+          );
+        } else {
+          setStatusMessage(
+            extracted.hint ||
+              "Cheque saved, but IFSC/Branch could not be read clearly. Please enter them manually below."
+          );
+        }
+      } else if (category === "ADDRESS_PROOF" && !hasAddressFields) {
         setStatusMessage(
           extracted.hint ||
             "No address block was detected. Upload the back side of your Aadhaar card (or full e-Aadhaar) to auto-fill address."
@@ -154,14 +148,25 @@ export function DocumentAutofillCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-[#b8860b] uppercase">
             <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Auto-Fill &amp; Instant eKYC</span>
-          </p>
-          {ekycVerified && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-900">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>eKYC Verified</span>
+            <span>
+              {category === "CANCELLED_CHEQUE"
+                ? "Auto-Fill IFSC & Branch"
+                : "Auto-Fill & Instant eKYC"}
             </span>
-          )}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {required && (
+              <span className="inline-flex items-center rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-semibold text-rose-800">
+                Required *
+              </span>
+            )}
+            {ekycVerified && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-900">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>eKYC Verified</span>
+              </span>
+            )}
+          </div>
         </div>
         <h2 className="text-sm font-bold text-slate-900">{title}</h2>
         <p className="text-xs leading-relaxed text-slate-600">{subtitle}</p>
@@ -171,20 +176,18 @@ export function DocumentAutofillCard({
           </p>
         )}
         {alreadyUploadedFileName && !statusMessage && (
-          <p className="truncate text-xs font-medium text-slate-700">
-            Attached: {alreadyUploadedFileName}
+          <p className="truncate text-xs font-medium text-emerald-800">
+            ✓ Attached: {alreadyUploadedFileName}
           </p>
         )}
       </div>
 
       <div>
         <input
-          ref={fileInputRef}
+          id={inputId}
           type="file"
-          accept="image/jpeg,image/png,application/pdf"
+          accept="image/*,.pdf,application/pdf"
           disabled={busy}
-          tabIndex={-1}
-          aria-hidden="true"
           onChange={(e) => {
             const f = e.target.files?.[0];
             e.target.value = "";
@@ -192,16 +195,17 @@ export function DocumentAutofillCard({
           }}
           className="hidden"
         />
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => fileInputRef.current?.click()}
-          className="ramoli-btn-gold inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-semibold transition disabled:opacity-60"
+        <label
+          htmlFor={inputId}
+          aria-disabled={busy}
+          className={`ramoli-btn-gold inline-flex min-h-[48px] w-full cursor-pointer select-none items-center justify-center gap-2 rounded-xl px-4 text-xs font-semibold transition ${
+            busy ? "pointer-events-none opacity-60" : ""
+          }`}
         >
           {busy ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              <span>Scanning document...</span>
+              <span>Uploading &amp; scanning...</span>
             </>
           ) : (
             <>
@@ -213,7 +217,7 @@ export function DocumentAutofillCard({
               </span>
             </>
           )}
-        </button>
+        </label>
 
         {statusMessage && (
           <p

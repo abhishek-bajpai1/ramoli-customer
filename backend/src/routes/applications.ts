@@ -9,7 +9,10 @@ import {
   getSignedCloudinaryUrl,
   uploadPrivateDocumentToCloudinary,
 } from "../services/cloudinary";
-import { extractFieldsFromDocument } from "../services/document-ocr";
+import {
+  extractFieldsFromDocument,
+  lookupIfscDetails,
+} from "../services/document-ocr";
 import { sendError, sendOk } from "../utils/http";
 import {
   addressSectionSchema,
@@ -31,12 +34,37 @@ const SECTION_CONFIG: Record<
   { step: number; schema: typeof loanRequirementSchema | typeof personalDetailsSchema | typeof addressSectionSchema | typeof employmentSectionSchema | typeof incomeObligationsSchema | typeof bankDetailsSchema }
 > = {
   loanRequirement: { step: 1, schema: loanRequirementSchema },
-  personalDetails: { step: 2, schema: personalDetailsSchema },
-  address: { step: 3, schema: addressSectionSchema },
-  employment: { step: 4, schema: employmentSectionSchema },
-  incomeObligations: { step: 5, schema: incomeObligationsSchema },
-  bankDetails: { step: 6, schema: bankDetailsSchema },
+  personalDetails: { step: 1, schema: personalDetailsSchema },
+  address: { step: 1, schema: addressSectionSchema },
+  employment: { step: 2, schema: employmentSectionSchema },
+  incomeObligations: { step: 2, schema: incomeObligationsSchema },
+  bankDetails: { step: 2, schema: bankDetailsSchema },
 };
+
+// Look up Bank Name & Branch Name from an 11-character Indian IFSC code
+applicationsRouter.get(
+  "/ifsc/:code",
+  async (req: AuthenticatedRequest, res) => {
+    const code = String(req.params.code || "")
+      .trim()
+      .toUpperCase();
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(code)) {
+      sendError(
+        res,
+        "INVALID_IFSC",
+        "Enter a valid 11-character IFSC code (e.g., HDFC0001234).",
+        400
+      );
+      return;
+    }
+    const details = await lookupIfscDetails(code);
+    if (!details) {
+      sendError(res, "IFSC_NOT_FOUND", "Could not find branch details for this IFSC code.", 404);
+      return;
+    }
+    sendOk(res, { ifsc: details });
+  }
+);
 
 // List customer's applications
 applicationsRouter.get("/", async (req: AuthenticatedRequest, res) => {
@@ -173,6 +201,64 @@ applicationsRouter.patch(
     );
     if (!updated) {
       sendError(res, "UPDATE_FAILED", "Could not save this section.", 500);
+      return;
+    }
+    sendOk(res, { application: updated });
+  }
+);
+
+// Save partial draft progress and exact current step so user resumes right where they left off
+applicationsRouter.patch(
+  "/:id/draft",
+  async (req: AuthenticatedRequest, res) => {
+    const id = String(req.params.id);
+    const existing = await repository.getApplicationForCustomer(
+      id,
+      req.customerId!
+    );
+    if (!existing) {
+      sendError(res, "NOT_FOUND", "Application not found.", 404);
+      return;
+    }
+    if (existing.status !== "DRAFT") {
+      sendError(
+        res,
+        "APPLICATION_LOCKED",
+        "Submitted applications cannot be saved as draft.",
+        409
+      );
+      return;
+    }
+
+    const currentStep = Number(req.body?.currentStep ?? existing.currentStep ?? 1);
+    const sections = (req.body?.sections ?? {}) as Record<
+      string,
+      Record<string, unknown>
+    >;
+
+    const allowedKeys = new Set([
+      "loanRequirement",
+      "personalDetails",
+      "address",
+      "employment",
+      "incomeObligations",
+      "bankDetails",
+    ]);
+    const sanitizedSections: Record<string, Record<string, unknown>> = {};
+    for (const [k, v] of Object.entries(sections)) {
+      if (allowedKeys.has(k) && v && typeof v === "object") {
+        sanitizedSections[k] = v;
+      }
+    }
+
+    const updated = await repository.saveDraftProgress(
+      id,
+      req.customerId!,
+      currentStep,
+      sanitizedSections
+    );
+    if (!updated) {
+      sendError(res, "UPDATE_FAILED", "Could not save draft progress.", 500);
       return;
     }
     sendOk(res, { application: updated });
@@ -425,7 +511,9 @@ applicationsRouter.post(
     );
 
     const extracted =
-      category === "IDENTITY_PROOF" || category === "ADDRESS_PROOF"
+      category === "IDENTITY_PROOF" ||
+      category === "ADDRESS_PROOF" ||
+      category === "CANCELLED_CHEQUE"
         ? await extractFieldsFromDocument(rawBuffer, String(mimeType), category)
         : { source: "UNKNOWN" as const, fieldsFilled: [] };
 
@@ -582,6 +670,37 @@ applicationsRouter.post(
               "address",
               mergedAddr,
               1
+            )) ?? updated;
+        }
+
+        if (
+          extracted.bankDetails &&
+          Object.keys(extracted.bankDetails).length > 0
+        ) {
+          const existingBank = updated.bankDetails ?? {
+            accountHolderName: updated.personalDetails?.legalName || "",
+            ifscCode: "",
+            accountType: "SAVINGS" as const,
+          };
+          const mergedBank: Record<string, unknown> = {
+            ...existingBank,
+            ifscCode: extracted.bankDetails.ifscCode || existingBank.ifscCode,
+            bankName: extracted.bankDetails.bankName || existingBank.bankName,
+            branchName:
+              extracted.bankDetails.branchName || existingBank.branchName,
+            accountHolderName:
+              extracted.bankDetails.accountHolderName ||
+              existingBank.accountHolderName,
+          };
+          if (extracted.bankDetails.accountNumber) {
+            mergedBank.accountNumber = extracted.bankDetails.accountNumber;
+          }
+          updated =
+            (await repository.saveDraftProgress(
+              id,
+              req.customerId!,
+              updated.currentStep || 2,
+              { bankDetails: mergedBank }
             )) ?? updated;
         }
       }

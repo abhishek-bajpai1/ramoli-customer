@@ -143,8 +143,8 @@ export const PERSONAL_LOAN_CONFIG: PersonalLoanConfig = {
     {
       category: "IDENTITY_PROOF",
       label: "PAN Card",
-      purpose: "Optional — upload to verify identity and auto-fill personal details.",
-      mandatory: false,
+      purpose: "Required — verifies your identity and auto-fills personal details.",
+      mandatory: true,
       acceptedFormats: ["PDF", "JPG", "PNG"],
       acceptedMimeTypes: ["application/pdf", "image/jpeg", "image/png"],
       maxSizeMb: 5,
@@ -154,8 +154,8 @@ export const PERSONAL_LOAN_CONFIG: PersonalLoanConfig = {
       category: "ADDRESS_PROOF",
       label: "Aadhaar Card (Masked)",
       purpose:
-        "Optional — upload Masked Aadhaar (back side or full e-Aadhaar) to auto-fill address details.",
-      mandatory: false,
+        "Required — upload Masked Aadhaar (back side or full e-Aadhaar) to verify & auto-fill address.",
+      mandatory: true,
       acceptedFormats: ["PDF", "JPG", "PNG"],
       acceptedMimeTypes: ["application/pdf", "image/jpeg", "image/png"],
       maxSizeMb: 5,
@@ -165,8 +165,8 @@ export const PERSONAL_LOAN_CONFIG: PersonalLoanConfig = {
       category: "CANCELLED_CHEQUE",
       label: "Cancelled Cheque",
       purpose:
-        "Optional — helps verify your bank account and IFSC for faster disbursement.",
-      mandatory: false,
+        "Required — verifies your bank account and auto-fills IFSC code, bank & branch.",
+      mandatory: true,
       acceptedFormats: ["PDF", "JPG", "PNG"],
       acceptedMimeTypes: ["application/pdf", "image/jpeg", "image/png"],
       maxSizeMb: 5,
