@@ -9,6 +9,10 @@ import {
   verifyAdminCredentials,
 } from "../middleware/admin-auth";
 import { recordAuditEvent } from "../services/audit";
+import {
+  renderCibilReportHtml,
+  runCibilBureauCheck,
+} from "../services/cibil";
 import { getSignedCloudinaryUrl } from "../services/cloudinary";
 import { sendError, sendOk } from "../utils/http";
 import type { ApplicationStatus } from "../types/portal";
@@ -121,7 +125,10 @@ adminRouter.get("/applications/:id/documents/:docId", async (req, res) => {
   res.setHeader("Content-Type", blob.mimeType);
   res.setHeader("Cache-Control", "private, no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Content-Security-Policy", "sandbox");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'none'; frame-ancestors 'self'; img-src 'self' data:; object-src 'self'; style-src 'unsafe-inline';"
+  );
   res.setHeader("Content-Disposition", `inline; filename="${safeFileName}"`);
   res.send(buffer);
 });
@@ -235,5 +242,66 @@ adminRouter.patch(
     });
 
     sendOk(res, { application: updated });
+  }
+);
+
+// Run CIBIL Credit Bureau Check & persist full report on the application
+adminRouter.post(
+  "/applications/:id/cibil/check",
+  async (req: AdminRequest, res) => {
+    const id = String(req.params.id);
+    const app = await repository.getApplicationByIdForAdmin(id);
+    if (!app) {
+      sendError(res, "NOT_FOUND", "Application not found.", 404);
+      return;
+    }
+
+    const report = await runCibilBureauCheck(app, req.adminEmail || "Admin");
+    const updated = await repository.saveCibilReportForAdmin(id, report);
+    if (!updated) {
+      sendError(res, "UPDATE_FAILED", "Could not save CIBIL report.", 500);
+      return;
+    }
+
+    void recordAuditEvent({
+      event: "ADMIN_CIBIL_CHECKED",
+      req,
+      customerId: updated.customerId,
+      applicationId: updated.id,
+      applicationRef: updated.applicationRef,
+      metadata: {
+        controlNumber: report.controlNumber,
+        score: report.score,
+        riskBand: report.riskBand,
+        mode: report.mode,
+        pulledBy: req.adminEmail,
+      },
+    });
+
+    sendOk(res, { application: updated, cibilReport: report });
+  }
+);
+
+// Render full printable / PDF-downloadable CIBIL Credit Bureau Report
+adminRouter.get(
+  "/applications/:id/cibil/report",
+  async (req: AdminRequest, res) => {
+    const id = String(req.params.id);
+    const app = await repository.getApplicationByIdForAdmin(id);
+    if (!app) {
+      sendError(res, "NOT_FOUND", "Application not found.", 404);
+      return;
+    }
+
+    let report = app.cibilReport;
+    if (!report) {
+      report = await runCibilBureauCheck(app, req.adminEmail || "Admin");
+      await repository.saveCibilReportForAdmin(id, report);
+    }
+
+    const html = renderCibilReportHtml(app, report);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(html);
   }
 );

@@ -15,7 +15,8 @@ export type AuditEventType =
   | "APPLICATION_SUBMITTED"
   | "ADMIN_LOGIN"
   | "ADMIN_DOC_REVIEWED"
-  | "ADMIN_STATUS_UPDATED";
+  | "ADMIN_STATUS_UPDATED"
+  | "ADMIN_CIBIL_CHECKED";
 
 const BLOCKED_META_KEY =
   /(pan|aadhaar|aadhar|account|otp|mobile|phone|email|password|secret|token|base64)/i;

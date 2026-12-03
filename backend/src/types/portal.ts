@@ -161,6 +161,56 @@ export interface StatusHistoryEntry {
   timestamp: string;
 }
 
+export interface CibilTradeline {
+  lenderName: string;
+  accountType: "CREDIT_CARD" | "PERSONAL_LOAN" | "AUTO_LOAN" | "HOME_LOAN" | "CONSUMER_DURABLE";
+  ownership: "INDIVIDUAL" | "JOINT";
+  status: "ACTIVE" | "CLOSED";
+  openedDate: string;
+  sanctionedOrLimitInr: number;
+  currentBalanceInr: number;
+  emiInr: number;
+  overdueInr: number;
+  dpdStatus: string; // e.g. "000 (Standard)" or "030 (SMA-1)"
+}
+
+export interface CibilEnquiry {
+  institution: string;
+  enquiryDate: string;
+  purpose: string;
+  amountInr: number;
+}
+
+export interface CibilReport {
+  controlNumber: string;
+  bureau: "TransUnion CIBIL";
+  mode: "LIVE" | "SANDBOX";
+  score: number;
+  riskBand: "EXCELLENT" | "GOOD" | "FAIR" | "HIGH_RISK";
+  consentVerified: boolean;
+  panMasked?: string;
+  pulledAt: string;
+  pulledBy: string;
+  summary: {
+    totalAccounts: number;
+    activeAccounts: number;
+    closedAccounts: number;
+    totalSanctionedInr: number;
+    totalCurrentBalanceInr: number;
+    totalOverdueInr: number;
+    creditUtilizationPct: number;
+    onTimePaymentPct: number;
+    creditAgeYears: number;
+    enquiriesLast30Days: number;
+    enquiriesLast90Days: number;
+    foirPct: number;
+    recommendation: "RECOMMEND_APPROVE" | "MANUAL_REVIEW" | "HIGH_RISK_DECLINE";
+    recommendationNote: string;
+  };
+  tradelines: CibilTradeline[];
+  enquiries: CibilEnquiry[];
+}
+
 export interface LoanApplication {
   id: string;
   applicationRef: string;
@@ -176,6 +226,7 @@ export interface LoanApplication {
   incomeObligations?: IncomeObligationsSection;
   bankDetails?: BankDetailsSection;
   kyc?: KycSection;
+  cibilReport?: CibilReport;
   documents: DocumentItem[];
   consents: ConsentRecord[];
   statusHistory: StatusHistoryEntry[];

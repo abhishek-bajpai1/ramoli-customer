@@ -65,6 +65,7 @@ export interface ILoanApplicationDoc extends Document {
   incomeObligations?: Record<string, unknown>;
   bankDetails?: Record<string, unknown>;
   kyc?: Record<string, unknown>;
+  cibilReport?: Record<string, unknown>;
   documents: Record<string, unknown>[];
   consents: Record<string, unknown>[];
   statusHistory: Record<string, unknown>[];
@@ -90,6 +91,7 @@ const LoanApplicationSchema = new Schema<ILoanApplicationDoc>(
     incomeObligations: { type: Schema.Types.Mixed },
     bankDetails: { type: Schema.Types.Mixed },
     kyc: { type: Schema.Types.Mixed },
+    cibilReport: { type: Schema.Types.Mixed },
     documents: { type: [Object], default: [] },
     consents: { type: [Object], default: [] },
     statusHistory: { type: [Object], default: [] },

@@ -1,15 +1,21 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   CheckCircle2,
   ExternalLink,
+  Eye,
+  FileBarChart2,
   FileText,
+  Gauge,
   LogOut,
+  Printer,
   RefreshCw,
   Search,
   ShieldCheck,
+  X,
   XCircle,
 } from "lucide-react";
 
@@ -23,6 +29,56 @@ interface DocItem {
   status: string;
   uploadedAt: string;
   reuploadReason?: string;
+}
+
+interface CibilTradeline {
+  lenderName: string;
+  accountType: string;
+  ownership: string;
+  status: string;
+  openedDate: string;
+  sanctionedOrLimitInr: number;
+  currentBalanceInr: number;
+  emiInr: number;
+  overdueInr: number;
+  dpdStatus: string;
+}
+
+interface CibilEnquiry {
+  institution: string;
+  enquiryDate: string;
+  purpose: string;
+  amountInr: number;
+}
+
+interface CibilReport {
+  controlNumber: string;
+  bureau: string;
+  mode: "LIVE" | "SANDBOX";
+  score: number;
+  riskBand: "EXCELLENT" | "GOOD" | "FAIR" | "HIGH_RISK";
+  consentVerified: boolean;
+  panMasked?: string;
+  pulledAt: string;
+  pulledBy: string;
+  summary: {
+    totalAccounts: number;
+    activeAccounts: number;
+    closedAccounts: number;
+    totalSanctionedInr: number;
+    totalCurrentBalanceInr: number;
+    totalOverdueInr: number;
+    creditUtilizationPct: number;
+    onTimePaymentPct: number;
+    creditAgeYears: number;
+    enquiriesLast30Days: number;
+    enquiriesLast90Days: number;
+    foirPct: number;
+    recommendation: "RECOMMEND_APPROVE" | "MANUAL_REVIEW" | "HIGH_RISK_DECLINE";
+    recommendationNote: string;
+  };
+  tradelines: CibilTradeline[];
+  enquiries: CibilEnquiry[];
 }
 
 interface AdminApplication {
@@ -67,24 +123,38 @@ interface AdminApplication {
     accountHolderName: string;
     maskedAccountNumber?: string;
     ifscCode: string;
+    bankName?: string;
+    branchName?: string;
     accountType: string;
   };
   kyc?: {
     pan?: { status: string; referenceId?: string };
     kyc?: { status: string; referenceId?: string };
   };
+  cibilReport?: CibilReport;
   documents: DocItem[];
 }
 
-interface Stats {
-  total: number;
-  drafts: number;
-  pendingReview: number;
-  approved: number;
-  rejected: number;
-}
+type BucketKey = "PENDING" | "APPROVED" | "REJECTED" | "DRAFTS" | "ALL";
+
+const PENDING_STATUSES = new Set([
+  "SUBMITTED",
+  "VERIFICATION_PENDING",
+  "UNDER_REVIEW",
+  "DOCUMENTS_REQUIRED",
+  "ON_HOLD",
+]);
+
+const APPROVED_STATUSES = new Set([
+  "APPROVED",
+  "SANCTIONED",
+  "AGREEMENT_PENDING",
+  "READY_FOR_DISBURSEMENT",
+  "DISBURSED",
+]);
 
 const STATUS_OPTIONS = [
+  "DRAFT",
   "SUBMITTED",
   "VERIFICATION_PENDING",
   "DOCUMENTS_REQUIRED",
@@ -97,8 +167,17 @@ const STATUS_OPTIONS = [
   "DISBURSED",
 ];
 
+function matchesBucket(status: string, bucket: BucketKey): boolean {
+  if (bucket === "ALL") return true;
+  if (bucket === "PENDING") return PENDING_STATUSES.has(status);
+  if (bucket === "APPROVED") return APPROVED_STATUSES.has(status);
+  if (bucket === "REJECTED") return status === "REJECTED";
+  if (bucket === "DRAFTS") return status === "DRAFT";
+  return true;
+}
+
 function formatInr(n?: number) {
-  if (!n) return "—";
+  if (n === undefined || n === null || Number.isNaN(n)) return "—";
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
@@ -117,6 +196,31 @@ function formatDate(iso?: string) {
   }).format(new Date(iso));
 }
 
+function formatApplicantContact(summary?: AdminApplication["customerSummary"]) {
+  if (!summary) return "";
+  const parts: string[] = [];
+  const mobile = summary.maskedMobile?.trim();
+  const email = summary.email?.trim();
+  if (mobile) parts.push(mobile);
+  if (email && email.toLowerCase() !== mobile?.toLowerCase()) {
+    parts.push(email);
+  }
+  return parts.join(" • ");
+}
+
+function statusPillClass(status: string) {
+  if (APPROVED_STATUSES.has(status)) {
+    return "bg-emerald-100 text-emerald-900 ring-emerald-200";
+  }
+  if (status === "REJECTED") {
+    return "bg-rose-100 text-rose-900 ring-rose-200";
+  }
+  if (status === "DRAFT") {
+    return "bg-slate-100 text-slate-700 ring-slate-200";
+  }
+  return "bg-[#fff8e1] text-[#9a7009] ring-amber-200";
+}
+
 function docBadgeClass(status: string) {
   if (status === "VERIFIED") {
     return "bg-emerald-100 text-emerald-900 border-emerald-200";
@@ -133,31 +237,64 @@ function docBadgeLabel(status: string) {
   return status;
 }
 
+function cibilScoreTone(score: number) {
+  if (score >= 750) {
+    return {
+      text: "text-emerald-700",
+      bar: "bg-emerald-600",
+      badge: "bg-emerald-100 text-emerald-900 border-emerald-200",
+    };
+  }
+  if (score >= 700) {
+    return {
+      text: "text-[#b8860b]",
+      bar: "bg-[#b8860b]",
+      badge: "bg-amber-100 text-amber-900 border-amber-200",
+    };
+  }
+  if (score >= 650) {
+    return {
+      text: "text-orange-700",
+      bar: "bg-orange-500",
+      badge: "bg-orange-100 text-orange-900 border-orange-200",
+    };
+  }
+  return {
+    text: "text-rose-700",
+    bar: "bg-rose-600",
+    badge: "bg-rose-100 text-rose-900 border-rose-200",
+  };
+}
+
 export default function AdminDashboardPage() {
   const router = useRouter();
+  const detailPanelRef = useRef<HTMLDivElement>(null);
+
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
   const [applications, setApplications] = useState<AdminApplication[]>([]);
-  const [stats, setStats] = useState<Stats>({
-    total: 0,
-    drafts: 0,
-    pendingReview: 0,
-    approved: 0,
-    rejected: 0,
-  });
   const [loading, setLoading] = useState(true);
+
+  const [activeBucket, setActiveBucket] = useState<BucketKey>("PENDING");
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("ALL");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [failDocId, setFailDocId] = useState<string | null>(null);
   const [failReason, setFailReason] = useState("");
   const [actionBusy, setActionBusy] = useState<string | null>(null);
-  const [nextStatus, setNextStatus] = useState("");
+  const [nextStatus, setNextStatus] = useState("UNDER_REVIEW");
   const [statusNote, setStatusNote] = useState("");
   const [toast, setToast] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const [previewDoc, setPreviewDoc] = useState<{
+    appId: string;
+    doc: DocItem;
+  } | null>(null);
+  const [showCibilModal, setShowCibilModal] = useState(false);
 
   async function loadAll() {
     setLoading(true);
+    setErrorBanner(null);
     try {
       const meRes = await fetch("/api/v1/admin/auth/me", {
         credentials: "include",
@@ -174,18 +311,30 @@ export default function AdminDashboardPage() {
       const appsRes = await fetch("/api/v1/admin/applications", {
         credentials: "include",
       });
+      if (appsRes.status === 401) {
+        router.replace("/login");
+        return;
+      }
       const appsJson = (await appsRes.json()) as {
         ok?: boolean;
-        data?: { applications: AdminApplication[]; stats: Stats };
+        data?: { applications: AdminApplication[] };
+        error?: { message?: string };
       };
       if (appsJson.ok && appsJson.data) {
-        setApplications(appsJson.data.applications);
-        setStats(appsJson.data.stats);
-        if (!selectedId && appsJson.data.applications[0]) {
-          setSelectedId(appsJson.data.applications[0].id);
-          setNextStatus(appsJson.data.applications[0].status);
+        const list = appsJson.data.applications;
+        setApplications(list);
+        // If Pending Review is empty on first load, gracefully switch to All
+        const hasPending = list.some((a) => PENDING_STATUSES.has(a.status));
+        if (!selectedId && !hasPending && list.length > 0) {
+          setActiveBucket("ALL");
         }
+      } else {
+        setErrorBanner(
+          appsJson.error?.message || "Could not load applications."
+        );
       }
+    } catch {
+      setErrorBanner("Network error while loading admin dashboard.");
     } finally {
       setLoading(false);
     }
@@ -196,14 +345,26 @@ export default function AdminDashboardPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Always compute bucket counts live so KPI cards never go stale
+  const bucketCounts = useMemo(() => {
+    return {
+      PENDING: applications.filter((a) => PENDING_STATUSES.has(a.status)).length,
+      APPROVED: applications.filter((a) => APPROVED_STATUSES.has(a.status)).length,
+      REJECTED: applications.filter((a) => a.status === "REJECTED").length,
+      DRAFTS: applications.filter((a) => a.status === "DRAFT").length,
+      ALL: applications.length,
+    };
+  }, [applications]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return applications.filter((a) => {
-      if (statusFilter !== "ALL" && a.status !== statusFilter) return false;
+      if (!matchesBucket(a.status, activeBucket)) return false;
       if (!q) return true;
       const hay = [
         a.applicationRef,
         a.personalDetails?.legalName,
+        a.personalDetails?.maskedPan,
         a.customerSummary?.fullName,
         a.customerSummary?.email,
         a.customerSummary?.maskedMobile,
@@ -213,22 +374,42 @@ export default function AdminDashboardPage() {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [applications, search, statusFilter]);
+  }, [applications, search, activeBucket]);
 
-  const selectedApp = useMemo(
-    () => applications.find((a) => a.id === selectedId) ?? filtered[0] ?? null,
-    [applications, selectedId, filtered]
-  );
+  // Keep selectedApp strictly inside the active filtered bucket
+  const selectedApp = useMemo(() => {
+    if (filtered.length === 0) return null;
+    return filtered.find((a) => a.id === selectedId) ?? filtered[0];
+  }, [filtered, selectedId]);
 
   useEffect(() => {
     if (selectedApp) {
       setNextStatus(selectedApp.status);
     }
+    setFailDocId(null);
+    setFailReason("");
+    setShowCibilModal(false);
   }, [selectedApp?.id, selectedApp?.status]);
 
   function showToast(msg: string) {
+    setErrorBanner(null);
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    setTimeout(() => setToast(null), 4000);
+  }
+
+  function handleSelectApplication(appId: string) {
+    setSelectedId(appId);
+    setFailDocId(null);
+    setFailReason("");
+    setErrorBanner(null);
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setTimeout(() => {
+        detailPanelRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      }, 60);
+    }
   }
 
   async function handleDocDecision(
@@ -238,6 +419,7 @@ export default function AdminDashboardPage() {
     reason?: string
   ) {
     setActionBusy(`${docId}:${decision}`);
+    setErrorBanner(null);
     try {
       const res = await fetch(
         `/api/v1/admin/applications/${appId}/documents/${docId}`,
@@ -248,9 +430,14 @@ export default function AdminDashboardPage() {
           body: JSON.stringify({ decision, reason }),
         }
       );
+      if (res.status === 401) {
+        router.replace("/login");
+        return;
+      }
       const data = (await res.json()) as {
         ok?: boolean;
         data?: { application: AdminApplication };
+        error?: { message?: string };
       };
       if (res.ok && data.ok && data.data) {
         setApplications((prev) =>
@@ -267,7 +454,13 @@ export default function AdminDashboardPage() {
             ? "Document marked as PASSED."
             : "Document marked as FAILED & customer notified."
         );
+      } else {
+        setErrorBanner(
+          data.error?.message || "Could not update document verification."
+        );
       }
+    } catch {
+      setErrorBanner("Network error while updating document status.");
     } finally {
       setActionBusy(null);
     }
@@ -276,6 +469,7 @@ export default function AdminDashboardPage() {
   async function handleStatusUpdate(appId: string) {
     if (!nextStatus) return;
     setActionBusy("status");
+    setErrorBanner(null);
     try {
       const res = await fetch(`/api/v1/admin/applications/${appId}/status`, {
         method: "PATCH",
@@ -286,9 +480,14 @@ export default function AdminDashboardPage() {
           customerMessage: statusNote.trim() || undefined,
         }),
       });
+      if (res.status === 401) {
+        router.replace("/login");
+        return;
+      }
       const data = (await res.json()) as {
         ok?: boolean;
         data?: { application: AdminApplication };
+        error?: { message?: string };
       };
       if (res.ok && data.ok && data.data) {
         setApplications((prev) =>
@@ -299,8 +498,57 @@ export default function AdminDashboardPage() {
           )
         );
         setStatusNote("");
-        showToast(`Application status updated to ${nextStatus}.`);
+        showToast(
+          `Application status updated to ${nextStatus.replaceAll("_", " ")}.`
+        );
+      } else {
+        setErrorBanner(
+          data.error?.message || "Could not update application status."
+        );
       }
+    } catch {
+      setErrorBanner("Network error while updating application status.");
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function handleCibilCheck(appId: string) {
+    setActionBusy("cibil");
+    setErrorBanner(null);
+    try {
+      const res = await fetch(
+        `/api/v1/admin/applications/${appId}/cibil/check`,
+        {
+          method: "POST",
+          credentials: "include",
+        }
+      );
+      if (res.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        data?: { application: AdminApplication; cibilReport: CibilReport };
+        error?: { message?: string };
+      };
+      if (res.ok && data.ok && data.data) {
+        setApplications((prev) =>
+          prev.map((a) =>
+            a.id === appId
+              ? { ...data.data!.application, customerSummary: a.customerSummary }
+              : a
+          )
+        );
+        showToast(
+          `CIBIL Score fetched: ${data.data.cibilReport.score} (${data.data.cibilReport.riskBand.replaceAll("_", " ")}). Full report is ready.`
+        );
+      } else {
+        setErrorBanner(data.error?.message || "Could not run CIBIL check.");
+      }
+    } catch {
+      setErrorBanner("Network error while running CIBIL bureau check.");
     } finally {
       setActionBusy(null);
     }
@@ -316,14 +564,63 @@ export default function AdminDashboardPage() {
 
   if (loading && !adminEmail) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
+      <div className="flex min-h-screen items-center justify-center bg-[#fffdf7]">
         <div className="text-center">
           <div className="mx-auto h-9 w-9 animate-spin rounded-full border-4 border-amber-200 border-t-[#b8860b]" />
-          <p className="mt-3 text-sm text-slate-600">Loading Admin Dashboard...</p>
+          <p className="mt-3 text-sm text-slate-600">
+            Loading Admin Dashboard...
+          </p>
         </div>
       </div>
     );
   }
+
+  const buckets: {
+    key: BucketKey;
+    label: string;
+    count: number;
+    countTone: string;
+    activeRing: string;
+  }[] = [
+    {
+      key: "PENDING",
+      label: "Pending Review",
+      count: bucketCounts.PENDING,
+      countTone: "text-[#b8860b]",
+      activeRing: "border-[#b8860b] bg-[#fff8e1] ring-2 ring-[#b8860b]/25",
+    },
+    {
+      key: "APPROVED",
+      label: "Approved / Disbursed",
+      count: bucketCounts.APPROVED,
+      countTone: "text-emerald-700",
+      activeRing: "border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-500/20",
+    },
+    {
+      key: "REJECTED",
+      label: "Rejected Applications",
+      count: bucketCounts.REJECTED,
+      countTone: "text-rose-700",
+      activeRing: "border-rose-500 bg-rose-50/70 ring-2 ring-rose-500/20",
+    },
+    {
+      key: "DRAFTS",
+      label: "Drafts",
+      count: bucketCounts.DRAFTS,
+      countTone: "text-slate-600",
+      activeRing: "border-slate-500 bg-slate-100/80 ring-2 ring-slate-400/25",
+    },
+    {
+      key: "ALL",
+      label: "All Applications",
+      count: bucketCounts.ALL,
+      countTone: "text-slate-900",
+      activeRing: "border-slate-800 bg-slate-50 ring-2 ring-slate-800/15",
+    },
+  ];
+
+  const cibil = selectedApp?.cibilReport;
+  const cibilTone = cibil ? cibilScoreTone(cibil.score) : null;
 
   return (
     <div className="min-h-screen bg-[#fffdf7]">
@@ -350,7 +647,10 @@ export default function AdminDashboardPage() {
               onClick={() => void loadAll()}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
               <span>Refresh</span>
             </button>
             <button
@@ -365,7 +665,7 @@ export default function AdminDashboardPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
         {toast && (
           <div
             role="status"
@@ -376,28 +676,73 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* KPI Cards */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          {[
-            { label: "Total Applications", value: stats.total, tone: "text-slate-900" },
-            { label: "Pending Review", value: stats.pendingReview, tone: "text-[#b8860b]" },
-            { label: "Drafts", value: stats.drafts, tone: "text-slate-600" },
-            { label: "Approved / Disbursed", value: stats.approved, tone: "text-emerald-700" },
-            { label: "Rejected", value: stats.rejected, tone: "text-rose-700" },
-          ].map((k) => (
-            <div
-              key={k.label}
-              className="rounded-2xl border border-amber-200/70 bg-white p-4 shadow-2xs"
-            >
-              <p className="text-xs font-medium text-slate-500">{k.label}</p>
-              <p className={`mt-1 text-2xl font-bold ${k.tone}`}>{k.value}</p>
+        {errorBanner && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-700" />
+              <span>{errorBanner}</span>
             </div>
-          ))}
-        </div>
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              className="text-xs font-bold text-rose-700 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
-        {/* Search & Status Filter */}
+        {/* Clickable Application Buckets */}
+        <section aria-label="Application Buckets">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+            {buckets.map((b) => {
+              const isActive = activeBucket === b.key;
+              return (
+                <button
+                  key={b.key}
+                  type="button"
+                  onClick={() => setActiveBucket(b.key)}
+                  className={`rounded-2xl border p-4 text-left transition ${
+                    isActive
+                      ? b.activeRing
+                      : "border-amber-200/70 bg-white hover:border-amber-300 hover:bg-amber-50/30"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-600">
+                      {b.label}
+                    </p>
+                    {isActive && (
+                      <span className="h-2 w-2 rounded-full bg-[#b8860b]" />
+                    )}
+                  </div>
+                  <p className={`mt-1.5 text-2xl font-extrabold ${b.countTone}`}>
+                    {b.count}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Bucket Header + Search */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative flex-1 max-w-md">
+          <div>
+            <h1 className="text-base font-bold text-slate-900">
+              {buckets.find((b) => b.key === activeBucket)?.label}{" "}
+              <span className="text-sm font-semibold text-slate-500">
+                ({filtered.length})
+              </span>
+            </h1>
+            <p className="text-xs text-slate-500">
+              Click any bucket above to switch between Pending Review, Approved,
+              Rejected, and Draft applications.
+            </p>
+          </div>
+          <div className="relative w-full sm:max-w-sm">
             <Search
               className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
               aria-hidden="true"
@@ -406,33 +751,23 @@ export default function AdminDashboardPage() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by ref (RML-PL-...), applicant name, email, mobile..."
-              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 text-sm text-slate-900"
+              placeholder="Search ref, name, PAN, email..."
+              className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 text-sm text-slate-900"
             />
           </div>
-          <select
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700"
-          >
-            <option value="ALL">All Statuses</option>
-            <option value="DRAFT">Draft</option>
-            {STATUS_OPTIONS.map((s) => (
-              <option key={s} value={s}>
-                {s.replaceAll("_", " ")}
-              </option>
-            ))}
-          </select>
         </div>
 
         {/* Main Split Workbench */}
         <div className="grid gap-6 lg:grid-cols-12">
-          {/* Left Queue */}
-          <div className="space-y-2.5 lg:col-span-5">
+          {/* Left Bucket Queue */}
+          <div className="space-y-2.5 lg:col-span-4">
             {filtered.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-                No matching applications found.
+                No applications in{" "}
+                <strong>
+                  {buckets.find((b) => b.key === activeBucket)?.label}
+                </strong>
+                .
               </div>
             ) : (
               filtered.map((app) => {
@@ -444,10 +779,10 @@ export default function AdminDashboardPage() {
                   <button
                     key={app.id}
                     type="button"
-                    onClick={() => setSelectedId(app.id)}
+                    onClick={() => handleSelectApplication(app.id)}
                     className={`w-full rounded-2xl border p-4 text-left transition ${
                       active
-                        ? "border-[#b8860b] bg-[#fff8e1]/70 shadow-sm"
+                        ? "border-[#b8860b] bg-[#fff8e1]/80 shadow-sm"
                         : "border-slate-200 bg-white hover:border-amber-300"
                     }`}
                   >
@@ -455,7 +790,9 @@ export default function AdminDashboardPage() {
                       <span className="font-mono text-xs font-bold text-slate-900">
                         {app.applicationRef}
                       </span>
-                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ring-1 ${statusPillClass(app.status)}`}
+                      >
                         {app.status.replaceAll("_", " ")}
                       </span>
                     </div>
@@ -471,24 +808,29 @@ export default function AdminDashboardPage() {
                       &bull; {app.documents.length} doc(s) ({verifiedCount}{" "}
                       passed)
                     </p>
-                    <p className="mt-1 text-[11px] text-slate-400">
-                      Updated {formatDate(app.updatedAt)}
-                    </p>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span>Updated {formatDate(app.updatedAt)}</span>
+                      {app.cibilReport && (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono font-bold text-slate-700">
+                          CIBIL {app.cibilReport.score}
+                        </span>
+                      )}
+                    </div>
                   </button>
                 );
               })
             )}
           </div>
 
-          {/* Right Detail & Document Pass/Fail Workbench */}
-          <div className="lg:col-span-7">
+          {/* Right Detail, CIBIL & Document Pass/Fail Workbench */}
+          <div ref={detailPanelRef} className="lg:col-span-8">
             {!selectedApp ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
-                Select an application from the left to inspect and verify
-                documents.
+                Select an application from the bucket to inspect details, run
+                CIBIL check, and verify documents.
               </div>
             ) : (
-              <div className="space-y-6 rounded-2xl border border-amber-200/80 bg-white p-6 shadow-2xs">
+              <div className="space-y-6 rounded-2xl border border-amber-200/80 bg-white p-5 shadow-2xs sm:p-6">
                 {/* Header */}
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
                   <div>
@@ -501,14 +843,14 @@ export default function AdminDashboardPage() {
                         "Applicant"}
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      {selectedApp.customerSummary?.maskedMobile}
-                      {selectedApp.customerSummary?.email
-                        ? ` • ${selectedApp.customerSummary.email}`
-                        : ""}
+                      {formatApplicantContact(selectedApp.customerSummary) ||
+                        "Contact pending"}
                     </p>
                   </div>
                   <div className="flex flex-col items-end gap-1">
-                    <span className="rounded-full bg-[#fff8e1] px-3 py-1 text-xs font-bold text-[#9a7009] ring-1 ring-amber-200">
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold ring-1 ${statusPillClass(selectedApp.status)}`}
+                    >
                       {selectedApp.status.replaceAll("_", " ")}
                     </span>
                     {selectedApp.kyc?.pan?.status === "VERIFIED" && (
@@ -525,7 +867,9 @@ export default function AdminDashboardPage() {
                   <div>
                     <dt className="text-slate-500">Loan Amount</dt>
                     <dd className="mt-0.5 font-bold text-slate-900">
-                      {formatInr(selectedApp.loanRequirement?.requestedAmount)}
+                      {selectedApp.loanRequirement
+                        ? `${formatInr(selectedApp.loanRequirement.requestedAmount)} (${selectedApp.loanRequirement.preferredTenureMonths}m)`
+                        : "—"}
                     </dd>
                   </div>
                   <div>
@@ -547,13 +891,24 @@ export default function AdminDashboardPage() {
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Bank (Masked)</dt>
+                    <dt className="text-slate-500">Bank &amp; IFSC</dt>
                     <dd className="mt-0.5 font-mono font-semibold text-slate-900">
                       {selectedApp.bankDetails?.maskedAccountNumber || "—"}{" "}
                       {selectedApp.bankDetails?.ifscCode
                         ? `(${selectedApp.bankDetails.ifscCode})`
                         : ""}
                     </dd>
+                    {(selectedApp.bankDetails?.bankName ||
+                      selectedApp.bankDetails?.branchName) && (
+                      <dd className="mt-0.5 text-[11px] text-slate-600">
+                        {[
+                          selectedApp.bankDetails?.bankName,
+                          selectedApp.bankDetails?.branchName,
+                        ]
+                          .filter(Boolean)
+                          .join(" • ")}
+                      </dd>
+                    )}
                   </div>
                   <div>
                     <dt className="text-slate-500">City / PIN</dt>
@@ -565,7 +920,151 @@ export default function AdminDashboardPage() {
                   </div>
                 </dl>
 
-                {/* Document Verification Section (View + PASS / FAIL) */}
+                {/* CIBIL Credit Bureau Verification Section */}
+                <section className="space-y-3 rounded-2xl border border-amber-200/80 bg-[#fffbf0] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Gauge className="h-4 w-4 text-[#b8860b]" />
+                      <h3 className="text-sm font-bold text-slate-900">
+                        CIBIL Credit Bureau Verification
+                      </h3>
+                      {cibil && (
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#9a7009] ring-1 ring-amber-200">
+                          {cibil.mode === "LIVE" ? "LIVE BUREAU" : "SANDBOX"}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={actionBusy === "cibil"}
+                        onClick={() => void handleCibilCheck(selectedApp.id)}
+                        className="ramoli-btn-gold inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition disabled:opacity-60"
+                      >
+                        <Gauge className="h-3.5 w-3.5" />
+                        <span>
+                          {actionBusy === "cibil"
+                            ? "Checking CIBIL..."
+                            : cibil
+                              ? "Re-check CIBIL"
+                              : "Check CIBIL Score"}
+                        </span>
+                      </button>
+                      {cibil && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setShowCibilModal(true)}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 text-xs font-semibold text-[#8c6506] hover:bg-amber-50"
+                          >
+                            <FileBarChart2 className="h-3.5 w-3.5" />
+                            <span>View Full Report</span>
+                          </button>
+                          <a
+                            href={`/api/v1/admin/applications/${selectedApp.id}/cibil/report`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            <span>Print / PDF</span>
+                          </a>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {!cibil ? (
+                    <p className="text-xs text-slate-600">
+                      Click <strong>Check CIBIL Score</strong> to pull the
+                      applicant&apos;s credit score (300–900), FOIR, active
+                      tradelines, overdue status, and generate the full
+                      downloadable bureau report.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-12">
+                        <div className="rounded-xl bg-white p-3.5 ring-1 ring-amber-200/80 sm:col-span-4">
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            CIBIL SCORE (300–900)
+                          </p>
+                          <div className="mt-1 flex items-baseline gap-2">
+                            <span
+                              className={`text-3xl font-black ${cibilTone?.text}`}
+                            >
+                              {cibil.score}
+                            </span>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${cibilTone?.badge}`}
+                            >
+                              {cibil.riskBand.replaceAll("_", " ")}
+                            </span>
+                          </div>
+                          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                            <div
+                              className={`h-full rounded-full ${cibilTone?.bar}`}
+                              style={{
+                                width: `${Math.max(0, Math.min(100, Math.round(((cibil.score - 300) / 600) * 100)))}%`,
+                              }}
+                            />
+                          </div>
+                          <p className="mt-1.5 font-mono text-[10px] text-slate-400">
+                            Control: {cibil.controlNumber}
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 sm:col-span-8 sm:grid-cols-4">
+                          <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
+                            <p className="text-[11px] text-slate-500">FOIR</p>
+                            <p className="mt-0.5 text-sm font-bold text-slate-900">
+                              {cibil.summary.foirPct}%
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
+                            <p className="text-[11px] text-slate-500">
+                              Utilization
+                            </p>
+                            <p className="mt-0.5 text-sm font-bold text-slate-900">
+                              {cibil.summary.creditUtilizationPct}%
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
+                            <p className="text-[11px] text-slate-500">
+                              Overdue
+                            </p>
+                            <p
+                              className={`mt-0.5 text-sm font-bold ${
+                                cibil.summary.totalOverdueInr > 0
+                                  ? "text-rose-700"
+                                  : "text-emerald-700"
+                              }`}
+                            >
+                              {formatInr(cibil.summary.totalOverdueInr)}
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-white p-3 ring-1 ring-slate-200/80">
+                            <p className="text-[11px] text-slate-500">
+                              Active / Total
+                            </p>
+                            <p className="mt-0.5 text-sm font-bold text-slate-900">
+                              {cibil.summary.activeAccounts} /{" "}
+                              {cibil.summary.totalAccounts}
+                            </p>
+                          </div>
+                          <div className="col-span-2 rounded-xl bg-white p-3 text-xs text-slate-700 ring-1 ring-slate-200/80 sm:col-span-4">
+                            <strong className="text-slate-900">
+                              {cibil.summary.recommendation.replaceAll("_", " ")}
+                              :
+                            </strong>{" "}
+                            {cibil.summary.recommendationNote}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {/* Document Verification Section (Inline Preview + PASS / FAIL) */}
                 <section className="space-y-3">
                   <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
                     <FileText className="h-4 w-4 text-[#b8860b]" />
@@ -609,15 +1108,16 @@ export default function AdminDashboardPage() {
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2">
-                              <a
-                                href={`/api/v1/admin/applications/${selectedApp.id}/documents/${doc.id}`}
-                                target="_blank"
-                                rel="noreferrer"
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewDoc({ appId: selectedApp.id, doc })
+                                }
                                 className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                               >
+                                <Eye className="h-3.5 w-3.5" />
                                 <span>View Doc</span>
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
+                              </button>
 
                               <button
                                 type="button"
@@ -662,6 +1162,7 @@ export default function AdminDashboardPage() {
                               <div className="flex gap-2">
                                 <button
                                   type="button"
+                                  disabled={actionBusy !== null}
                                   onClick={() =>
                                     void handleDocDecision(
                                       selectedApp.id,
@@ -670,7 +1171,7 @@ export default function AdminDashboardPage() {
                                       failReason
                                     )
                                   }
-                                  className="min-h-[40px] rounded-lg bg-rose-700 px-3.5 text-xs font-semibold text-white hover:bg-rose-800"
+                                  className="min-h-[40px] rounded-lg bg-rose-700 px-3.5 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
                                 >
                                   Confirm Fail
                                 </button>
@@ -732,6 +1233,253 @@ export default function AdminDashboardPage() {
           </div>
         </div>
       </main>
+
+      {/* Inline Document Preview Modal */}
+      {previewDoc && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Preview ${previewDoc.doc.label}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4"
+          onClick={() => setPreviewDoc(null)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {previewDoc.doc.label}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {previewDoc.doc.fileName}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={`/api/v1/admin/applications/${previewDoc.appId}/documents/${previewDoc.doc.id}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <span>Open in New Tab</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                  aria-label="Close document preview"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto bg-slate-100 p-4">
+              {previewDoc.doc.mimeType === "application/pdf" ? (
+                <iframe
+                  title={previewDoc.doc.fileName}
+                  src={`/api/v1/admin/applications/${previewDoc.appId}/documents/${previewDoc.doc.id}`}
+                  className="h-[72vh] w-full rounded-xl border border-slate-200 bg-white"
+                />
+              ) : (
+                <img
+                  src={`/api/v1/admin/applications/${previewDoc.appId}/documents/${previewDoc.doc.id}`}
+                  alt={previewDoc.doc.label}
+                  className="mx-auto max-h-[72vh] rounded-xl object-contain shadow-sm"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full CIBIL Report Modal */}
+      {showCibilModal && selectedApp && cibil && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full CIBIL Credit Bureau Report"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4"
+          onClick={() => setShowCibilModal(false)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-[#fffbf0] px-5 py-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Full CIBIL Credit Bureau Report — {selectedApp.applicationRef}
+                </h3>
+                <p className="text-xs text-slate-600">
+                  {selectedApp.personalDetails?.legalName || "Applicant"} &bull;
+                  Control No:{" "}
+                  <span className="font-mono font-semibold">
+                    {cibil.controlNumber}
+                  </span>{" "}
+                  &bull; Pulled {formatDate(cibil.pulledAt)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={`/api/v1/admin/applications/${selectedApp.id}/cibil/report`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ramoli-btn-gold inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Print / Save PDF</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setShowCibilModal(false)}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                  aria-label="Close CIBIL report"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-5 overflow-auto p-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-[11px] text-slate-500">CIBIL Score</p>
+                  <p className={`text-2xl font-black ${cibilTone?.text}`}>
+                    {cibil.score}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-[11px] text-slate-500">
+                    Total Current Balance
+                  </p>
+                  <p className="text-lg font-bold text-slate-900">
+                    {formatInr(cibil.summary.totalCurrentBalanceInr)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-[11px] text-slate-500">On-Time Payments</p>
+                  <p className="text-lg font-bold text-slate-900">
+                    {cibil.summary.onTimePaymentPct}%
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-[11px] text-slate-500">
+                    Credit History Age
+                  </p>
+                  <p className="text-lg font-bold text-slate-900">
+                    {cibil.summary.creditAgeYears} yrs
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="mb-2 text-xs font-bold tracking-wider text-slate-700 uppercase">
+                  Credit Accounts (Tradelines)
+                </h4>
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[11px] text-slate-600 uppercase">
+                      <tr>
+                        <th className="px-3 py-2.5">Lender</th>
+                        <th className="px-3 py-2.5">Type</th>
+                        <th className="px-3 py-2.5">Status</th>
+                        <th className="px-3 py-2.5 text-right">Limit / Loan</th>
+                        <th className="px-3 py-2.5 text-right">Balance</th>
+                        <th className="px-3 py-2.5 text-right">EMI</th>
+                        <th className="px-3 py-2.5 text-right">Overdue</th>
+                        <th className="px-3 py-2.5">DPD</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {cibil.tradelines.map((t, idx) => (
+                        <tr key={`${t.lenderName}-${idx}`}>
+                          <td className="px-3 py-2.5 font-semibold text-slate-900">
+                            {t.lenderName}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600">
+                            {t.accountType.replaceAll("_", " ")}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                t.status === "ACTIVE"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-slate-100 text-slate-600"
+                              }`}
+                            >
+                              {t.status}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono">
+                            {formatInr(t.sanctionedOrLimitInr)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono">
+                            {formatInr(t.currentBalanceInr)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono">
+                            {formatInr(t.emiInr)}
+                          </td>
+                          <td
+                            className={`px-3 py-2.5 text-right font-mono font-semibold ${
+                              t.overdueInr > 0
+                                ? "text-rose-700"
+                                : "text-slate-600"
+                            }`}
+                          >
+                            {formatInr(t.overdueInr)}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600">
+                            {t.dpdStatus}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="mb-2 text-xs font-bold tracking-wider text-slate-700 uppercase">
+                  Recent Credit Enquiries
+                </h4>
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[11px] text-slate-600 uppercase">
+                      <tr>
+                        <th className="px-3 py-2.5">Date</th>
+                        <th className="px-3 py-2.5">Institution</th>
+                        <th className="px-3 py-2.5">Purpose</th>
+                        <th className="px-3 py-2.5 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {cibil.enquiries.map((e, idx) => (
+                        <tr key={`${e.institution}-${idx}`}>
+                          <td className="px-3 py-2.5 font-mono text-slate-600">
+                            {e.enquiryDate}
+                          </td>
+                          <td className="px-3 py-2.5 font-semibold text-slate-900">
+                            {e.institution}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600">
+                            {e.purpose}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono">
+                            {formatInr(e.amountInr)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

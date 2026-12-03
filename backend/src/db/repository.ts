@@ -1318,4 +1318,53 @@ export const repository = {
     writeDevStore(store);
     return sanitizeApplicationForClient(app);
   },
+
+  async getApplicationByIdForAdmin(
+    applicationId: string
+  ): Promise<LoanApplication | null> {
+    const mongo = await connectMongo();
+    if (mongo) {
+      const doc = await LoanApplicationModel.findById(applicationId).lean();
+      if (!doc) return null;
+      return sanitizeApplicationForClient({
+        ...(doc as unknown as LoanApplication),
+        id: String(doc._id),
+        createdAt: doc.createdAt.toISOString(),
+        updatedAt: doc.updatedAt.toISOString(),
+        submittedAt: doc.submittedAt?.toISOString(),
+      });
+    }
+    const store = readDevStore();
+    const app = store.applications.find((a) => a.id === applicationId);
+    return app ? sanitizeApplicationForClient(app) : null;
+  },
+
+  async saveCibilReportForAdmin(
+    applicationId: string,
+    cibilReport: NonNullable<LoanApplication["cibilReport"]>
+  ): Promise<LoanApplication | null> {
+    const mongo = await connectMongo();
+    if (mongo) {
+      const doc = await LoanApplicationModel.findById(applicationId);
+      if (!doc) return null;
+      doc.cibilReport = cibilReport as unknown as Record<string, unknown>;
+      doc.markModified("cibilReport");
+      await doc.save();
+      return sanitizeApplicationForClient({
+        ...(doc.toObject() as unknown as LoanApplication),
+        id: String(doc._id),
+        createdAt: doc.createdAt.toISOString(),
+        updatedAt: doc.updatedAt.toISOString(),
+        submittedAt: doc.submittedAt?.toISOString(),
+      });
+    }
+
+    const store = readDevStore();
+    const app = store.applications.find((a) => a.id === applicationId);
+    if (!app) return null;
+    app.cibilReport = cibilReport;
+    app.updatedAt = new Date().toISOString();
+    writeDevStore(store);
+    return sanitizeApplicationForClient(app);
+  },
 };
