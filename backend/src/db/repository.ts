@@ -1008,4 +1008,203 @@ export const repository = {
     writeDevStore(store);
     return true;
   },
+
+  async listAllApplicationsForAdmin(): Promise<
+    (LoanApplication & {
+      customerSummary?: { fullName?: string; email?: string; maskedMobile: string };
+    })[]
+  > {
+    const mongo = await connectMongo();
+    if (mongo) {
+      const [docs, customers] = await Promise.all([
+        LoanApplicationModel.find({}).sort({ updatedAt: -1 }).limit(200).lean(),
+        CustomerModel.find({}).lean(),
+      ]);
+      const custMap = new Map(
+        customers.map((c) => [String(c._id), toCustomerProfile(c)])
+      );
+      return docs.map((d) => {
+        const clean = sanitizeApplicationForClient({
+          ...(d as unknown as LoanApplication),
+          id: String(d._id),
+          createdAt: new Date(d.createdAt).toISOString(),
+          updatedAt: new Date(d.updatedAt).toISOString(),
+          submittedAt: d.submittedAt
+            ? new Date(d.submittedAt).toISOString()
+            : undefined,
+        });
+        const cust = custMap.get(clean.customerId);
+        return {
+          ...clean,
+          customerSummary: cust
+            ? {
+                fullName: cust.fullName,
+                email: cust.email,
+                maskedMobile: cust.maskedMobile,
+              }
+            : undefined,
+        };
+      });
+    }
+
+    const store = readDevStore();
+    const custMap = new Map(
+      store.customers.map((c) => [c.id, toCustomerProfile(c)])
+    );
+    return [...store.applications]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((a) => {
+        const clean = sanitizeApplicationForClient(a);
+        const cust = custMap.get(clean.customerId);
+        return {
+          ...clean,
+          customerSummary: cust
+            ? {
+                fullName: cust.fullName,
+                email: cust.email,
+                maskedMobile: cust.maskedMobile,
+              }
+            : undefined,
+        };
+      });
+  },
+
+  async getDocumentBlobForAdmin(
+    applicationId: string,
+    docId: string
+  ): Promise<StoredDocumentBlob | null> {
+    const mongo = await connectMongo();
+    if (mongo) {
+      const doc = await DocumentBlobModel.findOne({
+        docId,
+        applicationId,
+      }).lean();
+      if (!doc) return null;
+      return {
+        docId: doc.docId,
+        applicationId: doc.applicationId,
+        customerId: doc.customerId,
+        category: doc.category,
+        fileName: doc.fileName,
+        mimeType: doc.mimeType,
+        sizeBytes: doc.sizeBytes,
+        dataBase64: doc.dataBase64,
+        cloudinaryPublicId: doc.cloudinaryPublicId,
+        cloudinaryResourceType: doc.cloudinaryResourceType,
+        createdAt: new Date(doc.createdAt).toISOString(),
+      };
+    }
+
+    const store = readDevStore();
+    return (
+      store.documentBlobs.find(
+        (b) => b.docId === docId && b.applicationId === applicationId
+      ) ?? null
+    );
+  },
+
+  async reviewDocumentForAdmin(
+    applicationId: string,
+    docId: string,
+    decision: "PASS" | "FAIL",
+    reason?: string
+  ): Promise<{ application: LoanApplication; document: DocumentItem } | null> {
+    const nextStatus = decision === "PASS" ? "VERIFIED" : "REUPLOAD_REQUIRED";
+    const mongo = await connectMongo();
+    if (mongo) {
+      const doc = await LoanApplicationModel.findById(applicationId);
+      if (!doc) return null;
+      const docs = (doc.documents as unknown as DocumentItem[]) ?? [];
+      const target = docs.find((d) => d.id === docId);
+      if (!target) return null;
+      target.status = nextStatus;
+      target.reuploadReason =
+        decision === "FAIL"
+          ? reason?.trim() || "Document failed verification. Please re-upload a clear copy."
+          : undefined;
+      doc.documents = docs as unknown as Record<string, unknown>[];
+      doc.markModified("documents");
+      await doc.save();
+      return {
+        application: sanitizeApplicationForClient({
+          ...(doc.toObject() as unknown as LoanApplication),
+          id: String(doc._id),
+          createdAt: doc.createdAt.toISOString(),
+          updatedAt: doc.updatedAt.toISOString(),
+          submittedAt: doc.submittedAt?.toISOString(),
+        }),
+        document: target,
+      };
+    }
+
+    const store = readDevStore();
+    const app = store.applications.find((a) => a.id === applicationId);
+    if (!app) return null;
+    const target = app.documents.find((d) => d.id === docId);
+    if (!target) return null;
+    target.status = nextStatus;
+    target.reuploadReason =
+      decision === "FAIL"
+        ? reason?.trim() || "Document failed verification. Please re-upload a clear copy."
+        : undefined;
+    app.updatedAt = new Date().toISOString();
+    writeDevStore(store);
+    return {
+      application: sanitizeApplicationForClient(app),
+      document: target,
+    };
+  },
+
+  async updateApplicationStatusForAdmin(
+    applicationId: string,
+    status: ApplicationStatus,
+    customerMessage?: string
+  ): Promise<LoanApplication | null> {
+    const meta = STATUS_MODEL[status];
+    if (!meta) return null;
+    const nowIso = new Date().toISOString();
+    const entry: StatusHistoryEntry = {
+      status,
+      label: meta.label,
+      message: customerMessage?.trim() || meta.message,
+      timestamp: nowIso,
+    };
+
+    const mongo = await connectMongo();
+    if (mongo) {
+      const doc = await LoanApplicationModel.findById(applicationId);
+      if (!doc) return null;
+      doc.status = status;
+      doc.pendingCustomerAction =
+        status === "DOCUMENTS_REQUIRED"
+          ? customerMessage?.trim() || meta.message
+          : undefined;
+      doc.statusHistory = [
+        ...(doc.statusHistory ?? []),
+        entry as unknown as Record<string, unknown>,
+      ];
+      doc.markModified("statusHistory");
+      await doc.save();
+      return sanitizeApplicationForClient({
+        ...(doc.toObject() as unknown as LoanApplication),
+        id: String(doc._id),
+        createdAt: doc.createdAt.toISOString(),
+        updatedAt: doc.updatedAt.toISOString(),
+        submittedAt: doc.submittedAt?.toISOString(),
+      });
+    }
+
+    const store = readDevStore();
+    const app = store.applications.find((a) => a.id === applicationId);
+    if (!app) return null;
+    app.status = status;
+    app.pendingCustomerAction =
+      status === "DOCUMENTS_REQUIRED"
+        ? customerMessage?.trim() || meta.message
+        : undefined;
+    app.statusHistory = [...app.statusHistory, entry];
+    app.updatedAt = nowIso;
+    writeDevStore(store);
+    return sanitizeApplicationForClient(app);
+  },
 };

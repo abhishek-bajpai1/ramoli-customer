@@ -6,9 +6,12 @@ node_modules/
 # Builds
 frontend/.next/
 frontend/out/
+admin/.next/
+admin/out/
 backend/dist/
 .vercel/
 frontend/.vercel/
+admin/.vercel/
 backend/.vercel/
 
 # Local dev DB & uploads

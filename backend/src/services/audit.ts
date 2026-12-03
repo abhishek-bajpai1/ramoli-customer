@@ -12,7 +12,10 @@ export type AuditEventType =
   | "DOCUMENT_REMOVED"
   | "EKYC_VERIFIED"
   | "CONSENTS_RECORDED"
-  | "APPLICATION_SUBMITTED";
+  | "APPLICATION_SUBMITTED"
+  | "ADMIN_LOGIN"
+  | "ADMIN_DOC_REVIEWED"
+  | "ADMIN_STATUS_UPDATED";
 
 const BLOCKED_META_KEY =
   /(pan|aadhaar|aadhar|account|otp|mobile|phone|email|password|secret|token|base64)/i;

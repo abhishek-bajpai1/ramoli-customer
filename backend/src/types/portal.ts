@@ -18,6 +18,7 @@ export type DocumentStatus =
   | "NOT_UPLOADED"
   | "UPLOADING"
   | "UPLOADED"
+  | "VERIFIED"
   | "FAILED"
   | "UNDER_REVIEW"
   | "REUPLOAD_REQUIRED";

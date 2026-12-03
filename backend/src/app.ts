@@ -12,6 +12,7 @@ import {
   createRateLimiter,
   verifyOriginOnMutations,
 } from "./middleware/security";
+import { adminRouter } from "./routes/admin";
 import { applicationsRouter } from "./routes/applications";
 import { authRouter } from "./routes/auth";
 import { customerRouter } from "./routes/customer";
@@ -21,8 +22,10 @@ export const app = express();
 
 const allowedOrigins = [
   process.env.FRONTEND_ORIGIN || "http://localhost:3001",
+  process.env.ADMIN_ORIGIN || "http://localhost:3002",
   "http://localhost:3000",
   "http://localhost:3001",
+  "http://localhost:3002",
 ].filter(Boolean);
 
 app.set("trust proxy", 1);
@@ -80,6 +83,7 @@ app.get("/api/v1/config/personal-loan", (_req, res) => {
 app.use("/api/v1/auth", authLimiter, authRouter);
 app.use("/api/v1/customer", apiLimiter, customerRouter);
 app.use("/api/v1/applications", apiLimiter, applicationsRouter);
+app.use("/api/v1/admin", apiLimiter, adminRouter);
 
 app.use((_req, res) => {
   sendError(
