@@ -482,8 +482,8 @@ applicationsRouter.post(
     // Run OCR + Multi-layer Fake / Forgery Authenticity Check BEFORE persisting
     const extracted =
       category === "IDENTITY_PROOF" ||
-      category === "ADDRESS_PROOF" ||
-      category === "CANCELLED_CHEQUE"
+        category === "ADDRESS_PROOF" ||
+        category === "CANCELLED_CHEQUE"
         ? await extractFieldsFromDocument(rawBuffer, String(mimeType), category)
         : { source: "UNKNOWN" as const, fieldsFilled: [] };
 
@@ -562,9 +562,9 @@ applicationsRouter.post(
       docItem,
       cloudinaryAsset
         ? {
-            cloudinaryPublicId: cloudinaryAsset.publicId,
-            cloudinaryResourceType: cloudinaryAsset.resourceType,
-          }
+          cloudinaryPublicId: cloudinaryAsset.publicId,
+          cloudinaryResourceType: cloudinaryAsset.resourceType,
+        }
         : { dataBase64 }
     );
 

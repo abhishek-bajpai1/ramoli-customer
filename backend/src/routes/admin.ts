@@ -16,7 +16,11 @@ import {
   uploadPrivateDocumentToCloudinary,
 } from "../services/cloudinary";
 import { sendError, sendOk } from "../utils/http";
-import type { ApplicationStatus, CibilReport } from "../types/portal";
+import type {
+  ApplicationStatus,
+  CibilReport,
+  RiskComplianceChecks,
+} from "../types/portal";
 
 export const adminRouter = Router();
 
@@ -462,5 +466,79 @@ adminRouter.get(
     );
     res.setHeader("Content-Disposition", `inline; filename="${safeFileName}"`);
     res.send(buffer);
+  }
+);
+
+// Save Admin Risk & Compliance checklist (AML, Non-PEP, Sanctions, KYC, Income/Bank, Fraud)
+adminRouter.patch(
+  "/applications/:id/compliance",
+  async (req: AdminRequest, res) => {
+    const id = String(req.params.id);
+    const app = await repository.getApplicationByIdForAdmin(id);
+    if (!app) {
+      sendError(res, "NOT_FOUND", "Application not found.", 404);
+      return;
+    }
+
+    const body = req.body ?? {};
+    const riskRaw = String(body.riskCategory || "LOW").toUpperCase();
+    const riskCategory: RiskComplianceChecks["riskCategory"] =
+      riskRaw === "HIGH" || riskRaw === "MEDIUM" ? riskRaw : "LOW";
+
+    const riskCompliance: RiskComplianceChecks = {
+      amlScreeningCleared: Boolean(body.amlScreeningCleared),
+      notPoliticallyExposed: Boolean(body.notPoliticallyExposed),
+      sanctionsWatchlistCleared: Boolean(body.sanctionsWatchlistCleared),
+      kycIdentityMatched: Boolean(body.kycIdentityMatched),
+      incomeBankVerified: Boolean(body.incomeBankVerified),
+      fraudDedupeCleared: Boolean(body.fraudDedupeCleared),
+      riskCategory,
+      remarks:
+        typeof body.remarks === "string"
+          ? body.remarks.trim().slice(0, 500) || undefined
+          : undefined,
+      reviewedBy: req.adminEmail || "Admin",
+      reviewedAt: new Date().toISOString(),
+    };
+
+    const updated = await repository.saveRiskComplianceForAdmin(
+      id,
+      riskCompliance
+    );
+    if (!updated) {
+      sendError(
+        res,
+        "UPDATE_FAILED",
+        "Could not save Risk & Compliance checks.",
+        500
+      );
+      return;
+    }
+
+    const passedCount = [
+      riskCompliance.amlScreeningCleared,
+      riskCompliance.notPoliticallyExposed,
+      riskCompliance.sanctionsWatchlistCleared,
+      riskCompliance.kycIdentityMatched,
+      riskCompliance.incomeBankVerified,
+      riskCompliance.fraudDedupeCleared,
+    ].filter(Boolean).length;
+
+    void recordAuditEvent({
+      event: "ADMIN_COMPLIANCE_UPDATED",
+      req,
+      customerId: updated.customerId,
+      applicationId: updated.id,
+      applicationRef: updated.applicationRef,
+      metadata: {
+        passedCount,
+        totalChecks: 6,
+        allCleared: passedCount === 6,
+        riskCategory,
+        reviewedBy: req.adminEmail,
+      },
+    });
+
+    sendOk(res, { application: updated, riskCompliance });
   }
 );

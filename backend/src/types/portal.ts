@@ -225,6 +225,19 @@ export interface CibilReport {
   enquiries?: CibilEnquiry[];
 }
 
+export interface RiskComplianceChecks {
+  amlScreeningCleared: boolean;
+  notPoliticallyExposed: boolean;
+  sanctionsWatchlistCleared: boolean;
+  kycIdentityMatched: boolean;
+  incomeBankVerified: boolean;
+  fraudDedupeCleared: boolean;
+  riskCategory: "LOW" | "MEDIUM" | "HIGH";
+  remarks?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+}
+
 export interface LoanApplication {
   id: string;
   applicationRef: string;
@@ -241,6 +254,7 @@ export interface LoanApplication {
   bankDetails?: BankDetailsSection;
   kyc?: KycSection;
   cibilReport?: CibilReport;
+  riskCompliance?: RiskComplianceChecks;
   documents: DocumentItem[];
   consents: ConsentRecord[];
   statusHistory: StatusHistoryEntry[];

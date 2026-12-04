@@ -1413,4 +1413,33 @@ export const repository = {
     writeDevStore(store);
     return sanitizeApplicationForClient(app);
   },
+
+  async saveRiskComplianceForAdmin(
+    applicationId: string,
+    riskCompliance: NonNullable<LoanApplication["riskCompliance"]>
+  ): Promise<LoanApplication | null> {
+    const mongo = await connectMongo();
+    if (mongo) {
+      const doc = await LoanApplicationModel.findById(applicationId);
+      if (!doc) return null;
+      doc.riskCompliance = riskCompliance as unknown as Record<string, unknown>;
+      doc.markModified("riskCompliance");
+      await doc.save();
+      return sanitizeApplicationForClient({
+        ...(doc.toObject() as unknown as LoanApplication),
+        id: String(doc._id),
+        createdAt: doc.createdAt.toISOString(),
+        updatedAt: doc.updatedAt.toISOString(),
+        submittedAt: doc.submittedAt?.toISOString(),
+      });
+    }
+
+    const store = readDevStore();
+    const app = store.applications.find((a) => a.id === applicationId);
+    if (!app) return null;
+    app.riskCompliance = riskCompliance;
+    app.updatedAt = new Date().toISOString();
+    writeDevStore(store);
+    return sanitizeApplicationForClient(app);
+  },
 };
