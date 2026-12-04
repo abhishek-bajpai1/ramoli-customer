@@ -25,6 +25,8 @@ export interface ExtractedDocumentFields {
     accountNumber?: string;
     accountHolderName?: string;
   };
+  ifscVerified?: boolean;
+  rawOcrText?: string;
   fieldsFilled: string[];
   hint?: string;
 }
@@ -441,6 +443,7 @@ function parsePanLines(lines: ConfidentLine[]): ExtractedDocumentFields {
     source: "PAN_CARD",
     personalDetails:
       Object.keys(personalDetails).length > 0 ? personalDetails : undefined,
+    rawOcrText: fullText,
     fieldsFilled,
     hint,
   };
@@ -573,6 +576,7 @@ function parseAadhaarLines(lines: ConfidentLine[]): ExtractedDocumentFields {
     source: "AADHAAR_CARD",
     personalDetails: hasPersonal ? personalDetails : undefined,
     address: hasAddress ? address : undefined,
+    rawOcrText: fullText,
     fieldsFilled,
     hint,
   };
@@ -602,15 +606,21 @@ async function parseCancelledChequeLines(
   }
 
   // 2. Look up authoritative Bank Name & Branch Name from RBI/Razorpay IFSC directory
+  let ifscVerified: boolean | undefined;
   if (bankDetails.ifscCode) {
     const ifscMeta = await lookupIfscDetails(bankDetails.ifscCode);
-    if (ifscMeta?.bankName) {
-      bankDetails.bankName = ifscMeta.bankName;
-      fieldsFilled.push("Bank Name");
-    }
-    if (ifscMeta?.branchName) {
-      bankDetails.branchName = ifscMeta.branchName;
-      fieldsFilled.push("Branch Name");
+    if (ifscMeta) {
+      ifscVerified = true;
+      if (ifscMeta.bankName) {
+        bankDetails.bankName = ifscMeta.bankName;
+        fieldsFilled.push("Bank Name");
+      }
+      if (ifscMeta.branchName) {
+        bankDetails.branchName = ifscMeta.branchName;
+        fieldsFilled.push("Branch Name");
+      }
+    } else {
+      ifscVerified = false;
     }
   }
 
@@ -659,6 +669,8 @@ async function parseCancelledChequeLines(
   return {
     source: "CANCELLED_CHEQUE",
     bankDetails: hasBankFields ? bankDetails : undefined,
+    ifscVerified,
+    rawOcrText: fullText,
     fieldsFilled,
     hint,
   };

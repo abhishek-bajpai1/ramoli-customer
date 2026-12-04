@@ -61,6 +61,11 @@ export function DocumentAutofillCard({
       const completeRes = await apiFetch<{
         application: LoanApplication;
         extracted?: ExtractedDocumentFields;
+        authenticity?: {
+          verdict: "GENUINE" | "SUSPICIOUS" | "LIKELY_FAKE";
+          score: number;
+          flags: string[];
+        };
       }>(`/api/v1/applications/${applicationId}/documents/complete`, {
         method: "POST",
         body: JSON.stringify({
@@ -95,7 +100,11 @@ export function DocumentAutofillCard({
         extracted.bankDetails && Object.keys(extracted.bankDetails).length > 0
       );
 
-      if (category === "CANCELLED_CHEQUE") {
+      if (completeRes.authenticity?.verdict === "SUSPICIOUS") {
+        setStatusMessage(
+          `Uploaded for manual review (${completeRes.authenticity.score}/100): ${completeRes.authenticity.flags[0] || "Please ensure this is an original, unedited document."}`
+        );
+      } else if (category === "CANCELLED_CHEQUE") {
         if (hasBankFields && extracted.fieldsFilled.length > 0) {
           setStatusMessage(
             `Auto-filled from Cheque: ${extracted.fieldsFilled.join(", ")}. Please review the bank fields below.`

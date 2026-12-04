@@ -133,6 +133,15 @@ export interface KycSection {
   bank: VerificationItem;
 }
 
+export interface DocumentAuthenticityReport {
+  verdict: "GENUINE" | "SUSPICIOUS" | "LIKELY_FAKE";
+  score: number; // 0 to 100
+  flags: string[];
+  checksRun: string[];
+  fileSha256: string;
+  checkedAt: string;
+}
+
 export interface DocumentItem {
   id: string;
   category: string;
@@ -144,6 +153,7 @@ export interface DocumentItem {
   scanStatus: "CLEAN" | "PENDING" | "REJECTED";
   uploadedAt: string;
   reuploadReason?: string;
+  authenticity?: DocumentAuthenticityReport;
 }
 
 export interface ConsentRecord {

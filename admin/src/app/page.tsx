@@ -18,6 +18,15 @@ import {
   XCircle,
 } from "lucide-react";
 
+interface DocAuthenticity {
+  verdict: "GENUINE" | "SUSPICIOUS" | "LIKELY_FAKE";
+  score: number;
+  flags: string[];
+  checksRun: string[];
+  fileSha256: string;
+  checkedAt: string;
+}
+
 interface DocItem {
   id: string;
   category: string;
@@ -28,6 +37,7 @@ interface DocItem {
   status: string;
   uploadedAt: string;
   reuploadReason?: string;
+  authenticity?: DocAuthenticity;
 }
 
 interface CibilReport {
@@ -1220,11 +1230,45 @@ export default function AdminDashboardPage() {
                                 >
                                   {docBadgeLabel(doc.status)}
                                 </span>
+                                {doc.authenticity && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                                      doc.authenticity.verdict === "GENUINE"
+                                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                        : doc.authenticity.verdict === "SUSPICIOUS"
+                                          ? "border-amber-300 bg-amber-100 text-amber-900"
+                                          : "border-rose-300 bg-rose-100 text-rose-900"
+                                    }`}
+                                  >
+                                    <ShieldCheck className="h-3 w-3" />
+                                    <span>
+                                      {doc.authenticity.verdict === "GENUINE"
+                                        ? `Authentic (${doc.authenticity.score}/100)`
+                                        : doc.authenticity.verdict === "SUSPICIOUS"
+                                          ? `Suspicious (${doc.authenticity.score}/100)`
+                                          : `Likely Fake (${doc.authenticity.score}/100)`}
+                                    </span>
+                                  </span>
+                                )}
                               </div>
                               <p className="mt-0.5 text-xs text-slate-500">
                                 {doc.fileName} &bull;{" "}
                                 {(doc.sizeBytes / 1024).toFixed(1)} KB
                               </p>
+                              {doc.authenticity &&
+                                doc.authenticity.flags.length > 0 && (
+                                  <ul className="mt-2 space-y-1 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-950">
+                                    {doc.authenticity.flags.map((flag, i) => (
+                                      <li
+                                        key={i}
+                                        className="flex items-start gap-1.5"
+                                      >
+                                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                                        <span>{flag}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
                               {doc.reuploadReason && (
                                 <p className="mt-1 text-xs font-medium text-rose-700">
                                   Fail Reason: {doc.reuploadReason}

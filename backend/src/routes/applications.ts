@@ -13,6 +13,7 @@ import {
   extractFieldsFromDocument,
   lookupIfscDetails,
 } from "../services/document-ocr";
+import { verifyDocumentAuthenticity } from "../services/document-fraud";
 import { sendError, sendOk } from "../utils/http";
 import {
   addressSectionSchema,
@@ -478,6 +479,62 @@ applicationsRouter.post(
       return;
     }
 
+    // Run OCR + Multi-layer Fake / Forgery Authenticity Check BEFORE persisting
+    const extracted =
+      category === "IDENTITY_PROOF" ||
+      category === "ADDRESS_PROOF" ||
+      category === "CANCELLED_CHEQUE"
+        ? await extractFieldsFromDocument(rawBuffer, String(mimeType), category)
+        : { source: "UNKNOWN" as const, fieldsFilled: [] };
+
+    const authenticity = await verifyDocumentAuthenticity({
+      buffer: rawBuffer,
+      mimeType: String(mimeType),
+      fileName: String(fileName || "document"),
+      category,
+      extracted,
+      application: app,
+    });
+
+    if (authenticity.verdict === "LIKELY_FAKE") {
+      void recordAuditEvent({
+        event: "DOCUMENT_FRAUD_FLAGGED",
+        req,
+        customerId: req.customerId!,
+        applicationId: id,
+        applicationRef: app.applicationRef,
+        metadata: {
+          category,
+          verdict: authenticity.verdict,
+          score: authenticity.score,
+          flags: authenticity.flags,
+        },
+      });
+      sendError(
+        res,
+        "DOCUMENT_AUTHENTICITY_FAILED",
+        `Document rejected by authenticity check: ${authenticity.flags[0] || "Uploaded file does not appear to be an authentic, unedited document."} Please upload a clear photo or official PDF of your original ${checklistItem.label}.`,
+        422
+      );
+      return;
+    }
+
+    if (authenticity.verdict === "SUSPICIOUS") {
+      void recordAuditEvent({
+        event: "DOCUMENT_FRAUD_FLAGGED",
+        req,
+        customerId: req.customerId!,
+        applicationId: id,
+        applicationRef: app.applicationRef,
+        metadata: {
+          category,
+          verdict: authenticity.verdict,
+          score: authenticity.score,
+          flags: authenticity.flags,
+        },
+      });
+    }
+
     const docItem: DocumentItem = {
       id: String(uploadId || `doc_${crypto.randomBytes(8).toString("hex")}`),
       category,
@@ -486,8 +543,9 @@ applicationsRouter.post(
       mimeType,
       sizeBytes: rawBuffer.length,
       status: "UPLOADED",
-      scanStatus: "CLEAN",
+      scanStatus: authenticity.verdict === "GENUINE" ? "CLEAN" : "PENDING",
       uploadedAt: new Date().toISOString(),
+      authenticity,
     };
 
     const cloudinaryAsset = await uploadPrivateDocumentToCloudinary({
@@ -510,15 +568,8 @@ applicationsRouter.post(
         : { dataBase64 }
     );
 
-    const extracted =
-      category === "IDENTITY_PROOF" ||
-      category === "ADDRESS_PROOF" ||
-      category === "CANCELLED_CHEQUE"
-        ? await extractFieldsFromDocument(rawBuffer, String(mimeType), category)
-        : { source: "UNKNOWN" as const, fieldsFilled: [] };
-
-    // Instant eKYC verification when a valid PAN Card or Aadhaar Card is uploaded
-    if (updated) {
+    // Instant eKYC verification ONLY when document passes authenticity check (GENUINE)
+    if (updated && authenticity.verdict === "GENUINE") {
       const nowIso = new Date().toISOString();
       const currentKyc: KycSection = updated.kyc
         ? JSON.parse(JSON.stringify(updated.kyc))
@@ -706,7 +757,17 @@ applicationsRouter.post(
       }
     }
 
-    sendOk(res, { application: updated, document: docItem, extracted }, 201);
+    const { rawOcrText: _stripped, ...safeExtracted } = extracted;
+    sendOk(
+      res,
+      {
+        application: updated,
+        document: docItem,
+        extracted: safeExtracted,
+        authenticity,
+      },
+      201
+    );
   }
 );
 
