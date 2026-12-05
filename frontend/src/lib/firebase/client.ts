@@ -14,21 +14,22 @@ import {
 const firebaseConfig = {
   apiKey:
     process.env.NEXT_PUBLIC_FIREBASE_API_KEY ??
-    "AIzaSyBqRQfYeNkErMnxXIuWi4tacPj2zcl7dYc",
+    "AIzaSyCPnza-KeO8R3wMjd2lAuMteC0uj0mOfjQ",
   authDomain:
     process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN ??
-    "customer-ramoli.firebaseapp.com",
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ?? "customer-ramoli",
+    "ramoli-dealer-s-pvt-ltd.firebaseapp.com",
+  projectId:
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ?? "ramoli-dealer-s-pvt-ltd",
   storageBucket:
     process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ??
-    "customer-ramoli.firebasestorage.app",
+    "ramoli-dealer-s-pvt-ltd.firebasestorage.app",
   messagingSenderId:
-    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID ?? "314346994581",
+    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID ?? "803600700104",
   appId:
     process.env.NEXT_PUBLIC_FIREBASE_APP_ID ??
-    "1:314346994581:web:ad020e8251ba656de8949c",
+    "1:803600700104:web:26027161d14e7f254a4bfd",
   measurementId:
-    process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID ?? "G-17QFZ5Q0VZ",
+    process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID ?? "G-XXW47QR29H",
 };
 
 let cachedAnalytics: Analytics | null = null;

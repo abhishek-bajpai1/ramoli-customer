@@ -221,7 +221,7 @@ authRouter.post("/google", async (req, res) => {
 
     const firebaseApiKey =
       process.env.FIREBASE_WEB_API_KEY ||
-      "AIzaSyBqRQfYeNkErMnxXIuWi4tacPj2zcl7dYc";
+      "AIzaSyCPnza-KeO8R3wMjd2lAuMteC0uj0mOfjQ";
 
     // Authoritative server-side verification via Firebase Identity Toolkit
     const lookupRes = await fetch(
